@@ -13,6 +13,8 @@ a mosque map, and donations.
 - This is the team's repo: faarisaahmed/mc2. "The owner" means Faaris, who reviews and merges.
 - **This copy is Nasir's fork** (NMunir-afk/mc2). Read "Nasir's fork" at the end before any git step.
 - The site is **GitHub Pages** from the repo root of `main`: https://faarisaahmed.github.io/mc2/ updates when `main` changes.
+  The same `main` also publishes to **Cloudflare Pages** at https://masjid-hub.pages.dev (no build step). Keep links relative
+  so both work: one is served from `/mc2/`, the other from `/`. Both hostnames are listed in `LIVE_HOSTS` in `assets/js/db.js`.
 
 ## Run and check
 
@@ -56,12 +58,16 @@ Every page loads scripts in this order:
    settings/onboarding wizard (`renderChrome`, `openSettings`), and translation.
 4. An inline `<script>` at the bottom of the page that renders it using `MH.*`.
 
-`planner.js` is loaded only by `planner.html`. It is a rule-based planner, deliberately not an LLM.
+`planner.js` is loaded only by `planner.html`. It is a rule-based planner, deliberately not an LLM. The LLM features are tests:
+the mosque dashboard's calendar assistant, and the planner's "smart mode", where Claude only turns typed text into
+activities and `planner.js` still places prayers and events. Claude runs only in `server/assistant.js`, behind a test
+code and daily limits; the assistant can only propose event changes that the person confirms. Never put an API key in the website.
 
 ## Rules
 
 ### Stack
 - Do not add a framework, build tool, `package.json`, or transpiled code without the owner agreeing first.
+  The one exception is `server/` (server code for Firebase Cloud Functions, see `server/README.md`); the website itself stays dependency-free.
 - Do not add new third-party libraries or CDNs without asking. Approved today: Leaflet 1.9.4 on `map.html`, and the
   Firebase JS SDK (13.1.0, from www.gstatic.com), loaded only through `assets/js/db.js`.
 - Write modern vanilla JS that runs directly in current browsers. No TypeScript, no JSX.
@@ -109,7 +115,32 @@ Every page loads scripts in this order:
   PR and explain who can read and write what. Never allow public `read` or `list` on anything holding personal data.
 - Deploy rules with `firebase deploy --only firestore` (owner only, after merge). Test rule changes in the emulator
   first: `firebase emulators:start --only firestore`.
-- Collections today: `applications` (Add your mosque; anyone can create a validated one, nobody can read it from the site).
+- Roles (enforced only by `firestore.rules`; the UI just hides what you can't do):
+  visitor (no account) · member (signed in) · editor and owner (`mosques/{id}/members/{uid}`, joined by accepting an
+  invite sent to their verified email) · site admin (`admins/{uid}` with `perms.mosques` / `perms.applications`, joined by
+  accepting an `adminInvites/{email}`) · top admin (one account, matched in `firestore.rules` by the SHA-256 of its email so
+  the address isn't in the repo; only they invite, change and remove site admins in the dashboard's "Site admins" tab).
+- Collections:
+  - `users/{uid}`: name, synced prefs and notification choices. Only that person can read or write it.
+  - `admins/{uid}`: site admins: email, name, `perms`. Created only by accepting an invite with exactly its perms; only the
+    top admin lists, changes or removes them.
+  - `adminInvites/{email}`: pending site-admin invites (doc id = lowercased email). Top admin writes; the invitee reads or declines.
+  - `mosques/{id}`: public profile, `iqamah` (`{fajr: "06:15" | "+10"}`), `jumuah` (`["13:15"]`), `published`, `managed`
+    (true = events come from the database, not `data.js`), `verified` (site admins only; shows a badge on the mosque page). Subcollections: `members`, `invites` (doc id = lowercased
+    email), `events` (same fields as `data.js` events, plus `rsvp`/`volunteer`), `announcements`, `rsvps`
+    (doc id = `<event>_<yyyy-mm-dd>_<uid>`).
+  - `applications`: Add your mosque. `status`: pending, info (reviewer asked something, see `note`), approved (`mosqueId`),
+    rejected. Anyone creates; site admins with `perms.applications` review and may edit details first; signed-in applicants see their own.
+    Applicants name a reference at the mosque (`refName`, `refContact`). Reviewers tick `checks` (`listing`, `phone`, `reference`,
+    `email`); the dashboard only enables Approve after a phone call or the reference, plus one more check.
+- Public pages read content through `assets/js/content.js` (Firestore REST, no SDK, cached in `mh:content`) and
+  redraw through `MH.onPrefs` listeners when it changes. `data.js` stays the fallback for mosques not yet managed.
+- Server code lives in `server/` (Cloud Functions, Node 22; not named `functions/`, because Cloudflare Pages would
+  try to run a folder with that name). It is written but not deployed until the project is on the
+  Blaze plan; `server/README.md` has the steps. It sends branded invite emails. Functions bypass `firestore.rules`, so
+  changes there need the same care as rule changes.
+- Rules can't be tested in the emulator on machines without Java 11+. Test against the live project with throwaway
+  accounts that the test deletes afterwards, and never leave test data behind.
 
 ### Privacy
 - No accounts, cookies, analytics, or tracking. User data stays in `localStorage` under `mh:` keys via `MH.store`.

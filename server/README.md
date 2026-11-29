@@ -1,0 +1,80 @@
+# MasjidHub server code (Cloud Functions)
+
+Written, tested locally, and **not deployed**. Cloud Functions need the Firebase project on the Blaze
+(pay-as-you-go) plan, which needs a card. Until then the site works without it: invites send Firebase's plain
+"Sign in to MasjidHub" email instead.
+
+## What it does
+
+| Function | When it runs | What it does |
+|---|---|---|
+| `emailAdminInvite` | The top admin invites a site admin (`adminInvites/{email}`) | Emails a MasjidHub-branded invite with a one-tap "Accept the invite" button |
+| `emailApplicationUpdate` | A reviewer asks an "Add your mosque" applicant for more info, or declines | Emails the applicant the reviewer's note; replies go to the sending inbox |
+| `emailEventReminders` | Every day at 6 PM New York time (Cloud Scheduler) | Emails each person the events they signed up for or volunteer at tomorrow, one email each. Skipped for people who turned off "Event reminders by email" on the Account page. Needs the `rsvps.date` index in `firestore.indexes.json` |
+| `assistant` | A mosque team member sends a message in the dashboard's Assistant tab (callable function) | Answers questions about that mosque's events with Claude (`claude-haiku-5-5`) and proposes changes. It can't save anything: the person confirms each change in the browser. See "Calendar assistant" below |
+| `planner` | Someone uses smart mode on the AI Day Planner (callable function) | Claude reads what they wrote about their day and returns their activities as structured data. Prayer times and events are still placed by `assets/js/planner.js` in the browser |
+| `emailMosqueInvite` | Someone is invited to a mosque team (`mosques/{m}/invites/{email}`), including the owner invite when an application is approved | Same, naming the mosque and the role |
+
+The button is a Firebase email sign-in link: it signs the person in (creating their account if needed, with the email
+already verified) and lands on `account.html`, where they accept or decline. Emails go out through a Gmail account
+using an app password; the address and password are stored as Firebase secrets, never in this repo.
+
+`email.js` builds the emails. To look at them: `node preview.js`, then open the `preview-*.html` files.
+
+## Turning it on
+
+1. **Blaze plan:** Firebase console, Settings, Usage and billing, Modify plan, Blaze. Add a budget alert (for example $1).
+   At MasjidHub's size this should stay inside the free allowance.
+2. **Sending account:** use a Gmail account for MasjidHub with 2-Step Verification on. Create an app password at
+   https://myaccount.google.com/apppasswords (name it "MasjidHub").
+3. **Secrets** (from the repo root, logged in to the Firebase CLI as the project owner):
+   ```bash
+   firebase functions:secrets:set SMTP_USER   # the Gmail address
+   firebase functions:secrets:set SMTP_PASS   # the 16-letter app password
+   ```
+4. **Deploy:**
+   ```bash
+   cd server && npm install && cd ..
+   firebase deploy --only functions
+   ```
+5. **Switch the site over:** set `SERVER_EMAILS = true` in `assets/js/db.js`, bump `VERSION` in `sw.js`, commit and push.
+6. **Check:** invite another email you own from the dashboard and confirm the branded email arrives.
+
+Gmail allows about 500 emails a day, far more than invites need. To send from a custom domain later, swap the
+transport in `index.js` for a service like Resend.
+
+## Notes
+
+- `firebase deploy` with no `--only` would now try to deploy functions too; on the free plan it stops with a billing
+  error. Keep using `firebase deploy --only firestore` for rules until the plan changes.
+- Functions run with full database access (they skip `firestore.rules`), so keep them small and review changes carefully.
+
+## Calendar assistant (test)
+
+`assistant.js`. The Anthropic API key is a Firebase secret, so it never reaches the browser or this repo.
+
+Who can use it: signed-in people on that mosque's team (or site admins), who also enter the test code. Five wrong codes
+lock that person out for the day. Each person gets 40 messages a day and the whole site 400 (`LIMITS` in
+`assistant.js`); counters live in `assistantUsage/`, which only the server can read or write.
+
+What it can do: read the mosque's events (`list_events`) and propose adds, changes and removals (`propose_changes`).
+Proposals are checked here (real dates, end after start, a known event id) and shown as cards; the person saves each
+one from their own account, so `firestore.rules` still apply. Replies have emoji stripped as a last guard.
+
+Turning it on:
+```bash
+firebase functions:secrets:set ANTHROPIC_API_KEY    # from console.anthropic.com, ideally a key made just for this
+firebase functions:secrets:set ASSISTANT_PASSCODE   # a long random code to share with testers, e.g. 4 random words
+cd server && npm install && cd ..
+firebase deploy --only functions:assistant,functions:planner
+```
+Set a monthly spend limit for that key in the Anthropic Console as well. To change the code, set the secret again
+and redeploy; everyone has to enter the new one. To turn the assistant off, `firebase functions:delete assistant`.
+
+### Planner smart mode (`planner`)
+
+For demos, so it doesn't need a mosque in the database or an account: the test code is enough. Limits are then per
+network address (stored only as a hash) plus the same site-wide cap. Claude's job is narrow on purpose: turn free
+text into a list of the person's activities, using structured outputs so the reply always fits the schema. It
+never states prayer times or events; the browser's planner engine adds those, so they're always right. If smart
+mode fails for any reason, the page falls back to the built-in planner.

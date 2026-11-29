@@ -1,0 +1,1008 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mosque dashboard · MasjidHub</title>
+<meta name="description" content="Keep your mosque's iqamah times, events and announcements up to date on MasjidHub.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="MasjidHub">
+<meta property="og:title" content="Mosque dashboard · MasjidHub">
+<meta property="og:description" content="Keep your mosque's iqamah times, events and announcements up to date on MasjidHub.">
+<meta property="og:image" content="https://faarisaahmed.github.io/mc2/assets/img/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="MasjidHub: One app. Every masjid.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0a3622">
+<meta name="apple-mobile-web-app-title" content="MasjidHub">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="color-scheme" content="light dark">
+<script src="assets/js/boot.js"></script>
+<link rel="icon" href="assets/img/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+<div class="subnav"><div class="wrap"><h1>Mosque dashboard</h1><div class="right" id="pick-wrap"></div></div></div>
+<main>
+  <section class="section">
+    <div class="wrap-narrow" id="dash" aria-live="polite"><p class="muted">Loading…</p></div>
+  </section>
+</main>
+<script src="assets/js/data.js"></script>
+<script src="assets/js/content.js"></script>
+<script src="assets/js/core.js"></script>
+<script src="assets/js/db.js"></script>
+<script src="assets/js/import.js"></script>
+<script>
+(function () {
+  const $ = id => document.getElementById(id), e = MH.esc;
+  const params = new URLSearchParams(location.search);
+  const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const FIVE = ["fajr", "dhuhr", "asr", "maghrib", "isha"];
+  const pname = id => (MH.PRAYERS.find(p => p.id === id) || { t: id }).t;
+  // data.js as shipped (content.js keeps a copy before it overlays live content). Used to start managing a mosque.
+  const STATIC = MH_CONTENT.base;
+
+  let fs, db, me, roles, mosques = [], current = null, tab = params.get("tab") || "announcements";
+
+  function screen(html) { $("dash").innerHTML = html; }
+  function fail(ex) { MH.toast(ex && ex.message ? MH_DB.friendly(ex).message : "Couldn't save. Check your connection and try again."); }
+  const busy = async (btn, fn) => { if (btn) btn.disabled = true; try { return await fn(); } catch (ex) { fail(ex); } finally { if (btn) btn.disabled = false; } };
+  const published = () => MH_CONTENT.refresh();   // so this browser's public pages show the change straight away
+  const slug = s => s.toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/[\s_]+/g, "-").slice(0, 40) || "item";
+  const rand = () => Math.random().toString(36).slice(2, 6);
+  const canOwn = m => roles.perms.mosques || (roles.mosques.find(x => x.id === m) || {}).role === "owner";
+
+  /* ---------------- Start ---------------- */
+  async function start() {
+    if (!location.protocol.startsWith("http")) return screen(`<div class="notice">${MH.icon("alert")}<span>The dashboard needs the site to be served over http(s).</span></div>`);
+    let u;
+    try { u = await MH_DB.user(); ({ fs, db } = await MH_DB.load()); }
+    catch (ex) { return screen(`<div class="notice">${MH.icon("alert")}<span>Couldn't reach MasjidHub. Check your connection and reload.</span></div>`); }
+    if (!u) return screen(`<div class="panel" style="text-align:center"><div style="color:var(--gold)">${MH.icon("shield", "ic-lg")}</div>
+      <h2>For mosque admins</h2><p class="muted">Sign in to update your mosque's iqamah times, events and announcements.</p>
+      <a class="btn" href="account.html?next=admin.html">Sign in</a>
+      <p class="small muted" style="margin:18px 0 0">Not on MasjidHub yet? <a href="join.html">Apply to add your mosque</a>.</p></div>`);
+    me = u;
+    roles = await MH_DB.roles();
+    if (roles.siteAdmin && !roles.perms.mosques && !roles.perms.applications && !roles.mosques.length) {
+      return screen(`<div class="panel"><h2 class="panel-h">${MH.icon("shield")} You're a site admin</h2>
+        <p class="muted" style="margin:0">The top admin hasn't turned on any permissions for you yet. Once they do, reload this page.</p></div>`);
+    }
+    if (!roles.siteAdmin && !roles.mosques.length) {
+      return screen(`<div class="panel"><h2 class="panel-h">${MH.icon("shield")} You're not on a mosque team yet</h2>
+        <p class="muted">${roles.invites.length || roles.adminInvite ? `You have an invite waiting. <a href="account.html">Accept it on your Account page</a>.` : `When a mosque's owner invites <strong>${e(u.email || "your email")}</strong>, the invite appears on your <a href="account.html">Account page</a>.`}</p>
+        ${u.emailVerified ? "" : `<p class="small muted">First, verify your email from your Account page.</p>`}
+        <p class="small muted">Want to bring your mosque to MasjidHub? <a href="join.html">Apply here</a>.</p></div>`);
+    }
+    await loadMosques();
+    const want = params.get("m");
+    current = mosques.find(m => m.id === want) || mosques[0];
+    if (!want && tab === "announcements") tab = roles.perms.applications ? "applications" : roles.top ? "admins" : tab;
+    draw();
+  }
+
+  async function loadMosques() {
+    if (roles.perms.mosques) {
+      const s = await fs.getDocs(fs.collection(db, "mosques"));
+      const live = s.docs.map(d => Object.assign({ id: d.id, inDb: true }, d.data()));
+      // data.js mosques not in the database yet can be started from here.
+      mosques = live.concat(STATIC.mosques.filter(m => !live.some(l => l.id === m.id)).map(m => ({ id: m.id, name: m.name, inDb: false })));
+    } else {
+      mosques = await Promise.all(roles.mosques.map(async r => {
+        const d = await fs.getDoc(fs.doc(db, "mosques", r.id));
+        return Object.assign({ id: r.id, inDb: d.exists() }, d.exists() ? d.data() : { name: r.id });
+      }));
+    }
+    mosques.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  }
+
+  function draw() {
+    // Two views: one mosque (its own tabs, with the mosque picker), or all of MasjidHub (site admin tabs).
+    const siteTabs = [];
+    if (roles.perms.applications) siteTabs.push(["applications", "Applications"]);
+    if (roles.perms.mosques) siteTabs.push(["mosques", "Mosques"]);
+    if (roles.top) siteTabs.push(["admins", "Site admins"]);
+    if (!current && !siteTabs.length) return screen(`<p class="muted">Nothing to manage yet.</p>`);
+    const siteView = !current || SITE_TABS.includes(tab) && siteTabs.length > 0;
+    $("pick-wrap").innerHTML = !siteView && mosques.length > 1 ? `<label class="sr-only" for="pick">Mosque</label><select id="pick" style="min-height:44px;padding:6px 12px;max-width:60vw">${mosques.map(m => `<option value="${e(m.id)}"${current && m.id === current.id ? " selected" : ""}>${e(m.name)}</option>`).join("")}</select>` : "";
+    if ($("pick")) $("pick").onchange = ev => { current = mosques.find(m => m.id === ev.target.value); if (SITE_TABS.includes(tab)) tab = "announcements"; setUrl(); draw(); };
+    const tabs = siteView ? siteTabs : [];
+    if (!siteView && current.inDb) {
+      tabs.push(["announcements", "Announcements"], ["events", "Events"], ["assistant", "Assistant"], ["times", "Prayer times"], ["signups", "Sign-ups"]);
+      if (canOwn(current.id)) tabs.push(["info", "Mosque info"], ["team", "Team"], ["plan", "Plan"]);
+    }
+    if (!tabs.some(t => t[0] === tab)) tab = tabs.length ? tabs[0][0] : "";
+    const sw = siteTabs.length && current ? `<button class="link-btn" type="button" id="view-sw" style="margin-bottom:4px">${siteView ? `Back to ${e(current.short || current.name)}` : `All of MasjidHub: ${siteTabs.map(t => t[1].toLowerCase()).join(", ")}`}</button>` : "";
+    screen(`${sw}<p class="eyebrow" style="margin:0 0 4px">${roles.top ? "Top admin" : roles.perms.mosques || siteView ? "Site admin" : canOwn(current.id) ? "Owner" : "Editor"}</p>
+      <h2 class="title" style="margin:0 0 16px">${siteView ? "All of MasjidHub" : e(current.name)}</h2>
+      ${tabs.length ? `<div class="dash-tabs" role="tablist">${tabs.map(([id, t]) => `<button type="button" role="tab" data-tab="${id}" aria-selected="${id === tab}">${t}</button>`).join("")}</div>` : ""}
+      ${!siteView && current.inDb ? `<div id="setup"></div>` : ""}
+      <div id="pane"></div>`);
+    if ($("setup")) drawSetup().catch(() => {});
+    document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; setUrl(); draw(); });
+    if ($("view-sw")) $("view-sw").onclick = () => { tab = siteView ? "announcements" : siteTabs[0][0]; setUrl(); draw(); };
+    if (!siteView && !current.inDb) return drawStart();
+    Promise.resolve(({ applications: drawApplications, mosques: drawMosques, admins: drawAdmins, announcements: drawAnnouncements, events: drawEvents, times: drawTimes, signups: drawSignups, info: drawInfo, team: drawTeam, plan: drawPlan, assistant: drawAssistant }[tab] || drawStart)())
+      .catch(ex => pane(`<div class="notice">${MH.icon("alert")}<span>Couldn't load this: ${e(MH_DB.friendly(ex).message)} Reload the page to try again.${ex && ex.code ? ` <span class="small muted">(${e(ex.code)})</span>` : ""}</span></div>`));
+  }
+  const SITE_TABS = ["applications", "mosques", "admins"];   // about the whole site, not the mosque picked above
+  function setUrl() { history.replaceState(null, "", `admin.html?m=${encodeURIComponent(current ? current.id : "")}&tab=${tab}`); }
+  const pane = html => { $("pane").innerHTML = html; };
+  const col = name => fs.collection(db, "mosques", current.id, name);
+  const ref = (name, id) => fs.doc(db, "mosques", current.id, name, id);
+
+  /* ---------------- Getting a mosque ready (shown until it's done) ---------------- */
+  // A newly approved mosque starts empty. This lists what visitors need, with a link to the tab that fixes each.
+  async function drawSetup() {
+    const m = current, el = $("setup");
+    const events = (await fs.getCountFromServer(col("events"))).data().count;
+    if (m !== current || !el) return;   // switched mosque while counting
+    const owner = canOwn(m.id);
+    const items = [
+      ["Iqamah times", Object.keys(m.iqamah || {}).length > 0, "times"],
+      ["Jumu'ah times", (m.jumuah || []).length > 0, "times"],
+      ["A short description", !!(m.about || "").trim(), owner ? "info" : null],
+      ["At least one event", events > 0, "events"]
+    ];
+    const left = items.filter(x => !x[1]);
+    if (!left.length) { el.innerHTML = ""; return; }
+    el.innerHTML = `<div class="panel setup"><h2 class="panel-h" style="margin-bottom:6px">${MH.icon("sparkle")} Get ${e(m.short || m.name)} ready</h2>
+      <p class="small muted" style="margin:0 0 8px">${items.length - left.length} of ${items.length} done. These are what visitors look for first.</p>
+      <ul class="setup-list">${items.map(([t, done, go]) => `<li class="${done ? "done" : ""}">${MH.icon(done ? "check" : "plus")}<span>${t}</span>${!done && go ? `<button class="link-btn" type="button" data-go="${go}">Add</button>` : ""}</li>`).join("")}</ul></div>`;
+    el.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { tab = b.dataset.go; setUrl(); draw(); });
+  }
+
+  /* ---------------- Every mosque (site admins) ---------------- */
+  function drawMosques() {
+    const live = mosques.filter(m => m.inDb), builtin = mosques.filter(m => !m.inDb);
+    const row = m => `<div class="list-row" data-mid="${e(m.id)}" data-q="${e(((m.name || "") + " " + (m.address || "") + " " + m.id).toLowerCase())}"><div style="min-width:0">
+        <strong>${e(m.name)}</strong> ${m.inDb ? `<span class="pill ${m.published ? "" : "gray"}">${m.published ? "Shown" : "Hidden"}</span>` : `<span class="pill gray">Not managed yet</span>`}
+        ${m.address ? `<div class="small muted">${e(m.address)}</div>` : ""}
+        <div class="link-acts"><button type="button" data-open="${e(m.id)}">${m.inDb ? "Open dashboard" : "Start managing"}</button>
+          ${m.inDb ? `<a href="mosque.html?id=${encodeURIComponent(m.id)}" class="small" style="display:inline-flex;align-items:center;min-height:44px;font-weight:600">View page</a>
+          <button type="button" data-pub="${e(m.id)}"${m.published ? ` class="danger"` : ""}>${m.published ? "Hide from MasjidHub" : "Show on MasjidHub"}</button>` : ""}</div></div></div>`;
+    pane(`<div class="panel"><h2 class="panel-h">${MH.icon("mosque")} Mosques (${live.length})</h2>
+      <div class="field" style="margin:0 0 6px"><label for="mq" class="sr-only">Search mosques</label><input id="mq" type="search" placeholder="Search mosques" autocomplete="off"></div>
+      <div id="mlist">${live.map(row).join("") || `<p class="muted">No mosques in the database yet.</p>`}</div>
+      ${pendingBox("From the built-in list, not managed here yet", builtin.length, `<p class="small muted" style="margin:4px 0 0">These come from data.js. Start managing one to edit it here.</p>`, builtin.map(row).join(""))}
+      <p class="small muted" style="margin:14px 0 0">New mosques arrive through Applications. Hidden mosques stay in the database but don't appear on the map, search or events.</p></div>`);
+    $("mq").oninput = () => {
+      const q = $("mq").value.trim().toLowerCase();
+      $("pane").querySelectorAll("[data-q]").forEach(r => { r.hidden = !!q && !r.dataset.q.includes(q); });
+    };
+    $("pane").querySelectorAll("[data-open]").forEach(b => b.onclick = () => { current = mosques.find(x => x.id === b.dataset.open); tab = current.inDb ? "times" : "announcements"; setUrl(); draw(); });
+    $("pane").querySelectorAll("[data-pub]").forEach(b => b.onclick = () => {
+      const m = mosques.find(x => x.id === b.dataset.pub), to = !m.published;
+      if (!to && !confirm(`Hide ${m.name}? It disappears from the map, search and events until you show it again. Its team keeps access.`)) return;
+      busy(b, async () => {
+        await fs.updateDoc(fs.doc(db, "mosques", m.id), { published: to, updated: fs.serverTimestamp(), updatedBy: me.uid });
+        m.published = to; MH.toast(to ? `${m.name} is shown again` : `${m.name} is hidden`); drawMosques(); published();
+      });
+    });
+  }
+
+  /* ---------------- Start managing a data.js mosque ---------------- */
+  function drawStart() {
+    if (!current || current.inDb) return pane(`<p class="muted">Pick a mosque above.</p>`);
+    const m = STATIC.mosques.find(x => x.id === current.id), evs = STATIC.events.filter(x => (x.mosque || STATIC.mosques[0].id) === m.id);
+    pane(`<div class="panel"><h2 class="panel-h">${MH.icon("sparkle")} Start managing ${e(m.short || m.name)} here</h2>
+      <p class="muted">This copies ${e(m.short || m.name)}'s details and its ${evs.length} events into the database. From then on, what you change here is what everyone sees, and the copy in data.js is no longer used for this mosque.</p>
+      <button class="btn" id="go" type="button">Start managing</button></div>`);
+    $("go").onclick = ev => busy(ev.currentTarget, async () => {
+      const b = fs.writeBatch(db);
+      const keep = ["name", "short", "address", "lat", "lng", "phone", "email", "website", "donateUrl", "about", "values", "features"];
+      const doc = { published: true, managed: true, iqamah: {}, jumuah: [], updated: fs.serverTimestamp(), updatedBy: me.uid };
+      keep.forEach(k => { if (m[k] != null) doc[k] = m[k]; });
+      b.set(fs.doc(db, "mosques", m.id), doc);
+      evs.forEach(x => { const d = Object.assign({}, x, { mosque: m.id, updated: fs.serverTimestamp() }); delete d.id; b.set(fs.doc(db, "mosques", m.id, "events", x.id), d); });
+      await b.commit();
+      MH.toast(`${m.short || m.name} is now managed here`);
+      await loadMosques(); current = mosques.find(x => x.id === m.id); tab = "times"; setUrl(); draw(); published();
+    });
+  }
+
+  /* ---------------- Applications (site admin) ---------------- */
+  /* Applications move through: pending (waiting for review) -> info (we asked the applicant something) ->
+     approved (mosque created, applicant invited as owner) or rejected. A note goes with "info" and "rejected";
+     the applicant sees it on their Account page and, with server emails on, gets it by email. */
+  const APP_GROUPS = [["pending", "Waiting for review"], ["info", "Waiting on the applicant"], ["approved", "Approved"], ["rejected", "Not approved"]];
+  const norm = x => (x || "").toLowerCase().replace(/\b(the|masjid|mosque|islamic|center|centre|of|society)\b/g, "").replace(/[^a-z0-9]/g, "");
+  // Mosques that might be the same place: within 400 m, or the same name once words like "masjid" are dropped.
+  function possibleDupes(a) {
+    const seen = new Map();
+    MH_DATA.mosques.concat(mosques).forEach(m => { if (m && m.name && !seen.has(m.id)) seen.set(m.id, m); });
+    return [...seen.values()].map(m => ({ m, km: m.lat != null && a.lat != null ? MH.distanceKm(a, m) : null }))
+      .filter(x => (x.km != null && x.km < 0.4) || (norm(x.m.name) && norm(x.m.name) === norm(a.name)))
+      .map(x => `${x.m.name}${x.km != null ? ` (${MH.fmtDistance(x.km)} away)` : ""}`);
+  }
+  // Before approving, a reviewer confirms the applicant really speaks for the mosque. Approving needs a check made
+  // through someone other than the applicant (a call to the mosque's public number, or the reference vouching),
+  // plus one more. Saved on the application as checks: { listing, phone, reference, email }.
+  const CHECKS = [
+    ["listing", "The mosque is real", "Found at this address on its own website, Google Maps or a mosque directory."],
+    ["phone", "Called the mosque", "On the number from its website or Google listing, not the one on this form, and they confirmed the applicant."],
+    ["reference", "The reference vouched for them", "The person named on the form replied and confirmed the applicant's role."],
+    ["email", "The email checks out", "It's at the mosque's own web address, or the mosque lists it publicly."]
+  ];
+  const checksDone = c => CHECKS.filter(([k]) => c && c[k]).length;
+  const trusted = c => !!c && (c.phone || c.reference) && checksDone(c) >= 2;
+  const domainOf = u => { try { return new URL(/^https?:\/\//.test(u) ? u : "https://" + u).hostname.replace(/^www\./, "").toLowerCase(); } catch (ex) { return ""; } };
+  function emailSignal(a) {
+    const site = domainOf(a.website || ""), mail = ((a.email || "").split("@")[1] || "").toLowerCase();
+    if (!site || !mail) return "";
+    return mail === site || mail.endsWith("." + site) ? `Good sign: the email is at ${e(site)}, the mosque's own web address.` : `The email isn't at ${e(site)}. That's common for small mosques, so confirm another way.`;
+  }
+  function refLink(a) {
+    if (!a.refContact) return "";
+    const c = a.refContact.trim();
+    if (/@/.test(c)) {
+      const body = `Assalamu alaikum,\n\n${a.contact} (${a.role}) has applied to add ${a.name} to MasjidHub, an app that shows mosques' prayer times and events, and named you as someone who can confirm they represent the mosque.\n\nCould you reply to confirm? If you don't know them, or they shouldn't manage the mosque's page, please tell us.\n\nJazakAllahu khairan,\nThe MasjidHub team`;
+      return `<a href="mailto:${e(c)}?subject=${encodeURIComponent(`Can you confirm ${a.contact} for ${a.name}?`)}&body=${encodeURIComponent(body)}">Email them</a>`;
+    }
+    return /\d{3}/.test(c) ? `<a href="tel:${e(c.replace(/[^\d+]/g, ""))}">Call them</a>` : "";
+  }
+  function verifyBox(a, open) {
+    const c = a.checks || {}, n = checksDone(c);
+    if (!open) return n ? `<p class="small muted" style="margin:10px 0 0">${MH.icon("shield")} Verified by: ${CHECKS.filter(([k]) => c[k]).map(x => x[1].toLowerCase()).join("; ")}</p>` : "";
+    const sig = emailSignal(a);
+    return `<div class="vcheck"><p class="label" style="margin:0 0 4px">Verification <span class="muted" data-vcount>${n} of ${CHECKS.length}</span></p>
+      ${a.refName || a.refContact ? `<p class="small" style="margin:0 0 6px"><strong>Reference:</strong> ${e(a.refName || "")}${a.refContact ? ` · ${e(a.refContact)}` : ""} ${refLink(a)}</p>` : `<p class="small muted" style="margin:0 0 6px">No reference given (applied before we asked for one). Ask for one with "Ask for more info".</p>`}
+      ${sig ? `<p class="small muted" style="margin:0 0 6px">${sig}</p>` : ""}
+      ${CHECKS.map(([k, t, d]) => `<label class="check"><input type="checkbox" data-chk="${k}"${c[k] ? " checked" : ""}> <span><strong>${t}.</strong> <span class="muted">${d}</span></span></label>`).join("")}
+      <p class="small muted" data-vhint style="margin:4px 0 0">${trusted(c) ? "Ready to approve." : "To approve: call the mosque or hear back from the reference, plus one more check."}</p></div>`;
+  }
+  const shortDate = ts => ts && ts.seconds ? new Date(ts.seconds * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+
+  async function drawApplications() {
+    pane(`<p class="muted">Loading…</p>`);
+    const s = await fs.getDocs(fs.collection(db, "applications"));
+    const apps = s.docs.map(d => Object.assign({ id: d.id }, d.data())).sort((a, b) => (b.submitted && b.submitted.seconds || 0) - (a.submitted && a.submitted.seconds || 0));
+    const by = k => apps.filter(a => a.status === k);
+    const site = u => /^https?:\/\//.test(u) ? u : "https://" + u;
+    const card = a => {
+      const d = a.status === "pending" || a.status === "info" ? possibleDupes(a) : [];
+      const open = a.status === "pending" || a.status === "info";
+      return `<div class="app-card" data-app="${e(a.id)}">
+        <div class="app-head"><div style="min-width:0"><strong>${e(a.name)}</strong><div class="small muted">${e(a.address)}</div></div><span class="small muted" style="flex:none">${shortDate(a.submitted)}</span></div>
+        ${d.length ? `<div class="notice" style="margin:10px 0 0">${MH.icon("alert")}<span class="small">Might already be on MasjidHub: ${e(d.join(", "))}. Check before approving.</span></div>` : ""}
+        ${a.note ? `<p class="small" style="margin:10px 0 0"><strong>${a.status === "rejected" ? "Reason given" : "You asked"}:</strong> ${e(a.note)}</p>` : ""}
+        <details class="app-more"><summary>Details</summary><div class="small" style="line-height:1.7">
+          ${e(a.contact)} (${e(a.role)}) · <a href="mailto:${e(a.email)}">${e(a.email)}</a>${a.phone ? " · " + e(a.phone) : ""}<br>
+          ${a.website ? `<a href="${e(site(a.website))}" target="_blank" rel="noopener">${e(a.website)}</a><br>` : ""}
+          ${a.method ? `Prayer method: ${e((MH.METHODS[a.method] || { t: a.method }).t)}<br>` : ""}
+          ${a.jumuah ? `Jumu'ah: ${e(a.jumuah)}<br>` : ""}
+          ${(a.features || []).length ? `Has: ${e(a.features.join(", "))}<br>` : ""}
+          ${a.notes ? `<span style="white-space:pre-line">${e(a.notes)}</span>` : ""}</div></details>
+        ${verifyBox(a, open)}
+        <div class="app-form"></div>
+        ${open ? `<div class="app-acts">
+            <button class="btn sm gold" type="button" data-ok${roles.perms.mosques && trusted(a.checks) ? "" : " disabled"}>Approve</button>
+            <div class="link-acts" style="margin:0"><button type="button" data-edit>Edit details</button><button type="button" data-info>Ask for more info</button><button type="button" class="danger" data-no>Decline</button></div></div>`
+          : a.status === "approved" && a.mosqueId ? `<div class="link-acts"><button type="button" data-goto="${e(a.mosqueId)}">Open its dashboard</button></div>`
+          : `<div class="link-acts"><button type="button" data-reopen>Move back to waiting</button></div>`}
+      </div>`;
+    };
+    const pend = by("pending");
+    pane(`<div class="panel"><h2 class="panel-h">${MH.icon("mosque")} Waiting for review (${pend.length})</h2>
+        <p class="small muted" style="margin:0 0 6px">Only approve someone you've confirmed speaks for the mosque: tick the checks on each application as you go. Approving puts the mosque on the map, marks it verified, and emails the applicant an invite to run its page as owner.${roles.perms.mosques ? "" : ` Approving needs the "Manage every mosque" permission; you can still ask for info or decline.`}</p>
+        ${pend.length ? pend.map(card).join("") : `<p class="muted" style="margin:12px 0 0">Nothing waiting. New applications from <a href="join.html">Add your mosque</a> show up here.</p>`}
+        ${APP_GROUPS.slice(1).map(([k, t]) => pendingBox(t, by(k).length, "", by(k).map(card).join(""))).join("")}</div>`);
+
+    const appOf = el => apps.find(a => a.id === el.closest("[data-app]").dataset.app);
+    const save = (a, data, msg) => fs.updateDoc(fs.doc(db, "applications", a.id), Object.assign({ reviewed: fs.serverTimestamp() }, data)).then(() => { MH.toast(msg); drawApplications(); });
+    // A small form inside the card (note to the applicant, or edits), so nothing pops up over the page.
+    function inline(el, html, onSubmit) {
+      const box = el.closest("[data-app]").querySelector(".app-form");
+      box.innerHTML = `<form class="app-inline" novalidate>${html}<p class="small" role="alert" style="color:var(--danger);min-height:1.2em;margin:4px 0"></p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn sm" type="submit">Save</button><button class="btn sm ghost" type="button" data-x>Cancel</button></div></form>`;
+      const f = box.querySelector("form");
+      f.querySelector("[data-x]").onclick = () => { box.innerHTML = ""; };
+      f.onsubmit = ev => { ev.preventDefault(); const err = onSubmit(f); if (typeof err === "string") f.querySelector("[role=alert]").textContent = err; };
+      const first = f.querySelector("input,textarea,select"); if (first) first.focus();
+    }
+    const noteField = (label, hint, value) => `<div class="field" style="margin:12px 0 0"><label>${label}<textarea rows="3" name="note" maxlength="1000">${e(value || "")}</textarea></label>
+      <span class="small muted">${hint}</span></div>`;
+
+    $("pane").querySelectorAll("[data-chk]").forEach(box => box.onchange = () => {
+      const a = appOf(box), card = box.closest("[data-app]");
+      const checks = Object.assign({}, a.checks || {}, { [box.dataset.chk]: box.checked });
+      box.disabled = true;
+      fs.updateDoc(fs.doc(db, "applications", a.id), { checks, reviewed: fs.serverTimestamp() }).then(() => {
+        a.checks = checks;
+        card.querySelector("[data-vcount]").textContent = `${checksDone(checks)} of ${CHECKS.length}`;
+        card.querySelector("[data-vhint]").textContent = trusted(checks) ? "Ready to approve." : "To approve: call the mosque or hear back from the reference, plus one more check.";
+        card.querySelector("[data-ok]").disabled = !(roles.perms.mosques && trusted(checks));
+      }, ex => { box.checked = !box.checked; fail(ex); }).finally(() => { box.disabled = false; });
+    });
+    $("pane").querySelectorAll("[data-ok]").forEach(b => b.onclick = () => {
+      const a = appOf(b);
+      if (confirm(`Approve ${a.name}? It goes on the map now, and ${a.email} gets an email inviting them to run its page.`)) busy(b, () => approve(a));
+    });
+    $("pane").querySelectorAll("[data-info]").forEach(b => b.onclick = () => inline(b,
+      noteField("What do you need from them?", MH_DB.SERVER_EMAILS ? "We email this to the applicant and show it on their Account page." : "Shown on their Account page if they applied while signed in. Email them too.", appOf(b).note),
+      f => { const note = f.note.value.trim(); if (!note) return "Please write what you need."; busy(f.querySelector("[type=submit]"), () => save(appOf(b), { status: "info", note }, "Sent to the applicant")); }));
+    $("pane").querySelectorAll("[data-no]").forEach(b => b.onclick = () => inline(b,
+      noteField("Reason (optional)", "Kind and short. The applicant sees this.", ""),
+      f => { busy(f.querySelector("[type=submit]"), () => save(appOf(b), { status: "rejected", note: f.note.value.trim() }, "Application declined")); }));
+    $("pane").querySelectorAll("[data-reopen]").forEach(b => b.onclick = () => busy(b, () => save(appOf(b), { status: "pending" }, "Moved back to waiting")));
+    $("pane").querySelectorAll("[data-goto]").forEach(b => b.onclick = () => {
+      const m = mosques.find(x => x.id === b.dataset.goto);
+      if (!m) return MH.toast("That mosque isn't in your list. Reload and try again.");
+      current = m; tab = "times"; setUrl(); draw();
+    });
+    $("pane").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
+      const a = appOf(b), fld = (k, t, type) => `<div class="field" style="margin:10px 0 0"><label>${t}<input name="${k}" type="${type || "text"}" value="${e(a[k] || "")}"></label></div>`;
+      inline(b, `${fld("name", "Mosque name")}${fld("address", "Address")}
+        <p class="small muted" style="margin:4px 0 0">The map pin stays where the applicant put it.</p>
+        <div class="row">${fld("phone", "Phone", "tel")}${fld("website", "Website", "url")}</div>
+        <div class="row"><div class="field" style="margin:10px 0 0"><label>Prayer time method<select name="method">${Object.entries(MH.METHODS).map(([k, m]) => `<option value="${k}"${k === (a.method || "ISNA") ? " selected" : ""}>${m.t}</option>`).join("")}</select></label></div>${fld("jumuah", "Jumu'ah times")}</div>`,
+        f => {
+          const d = {}; ["name", "address", "phone", "website", "method", "jumuah"].forEach(k => { d[k] = f[k].value.trim(); });
+          if (d.name.length < 2) return "Please add the mosque's name.";
+          if (d.address.length < 5) return "Please add the address.";
+          busy(f.querySelector("[type=submit]"), () => fs.updateDoc(fs.doc(db, "applications", a.id), d).then(() => { MH.toast("Saved"); drawApplications(); }));
+        });
+    });
+  }
+  async function approve(a) {
+    let id = slug(a.name);
+    if ((await fs.getDoc(fs.doc(db, "mosques", id))).exists()) id += "-" + rand();
+    const email = a.email.trim().toLowerCase(), b = fs.writeBatch(db);
+    b.set(fs.doc(db, "mosques", id), { name: a.name, short: a.name.length > 28 ? a.name.slice(0, 28) + "…" : a.name, address: a.address, lat: a.lat, lng: a.lng,
+      phone: a.phone || "", website: a.website || "", method: a.method || "ISNA", features: a.features || [], about: "", published: true, managed: true, verified: true,
+      iqamah: {}, jumuah: [], updated: fs.serverTimestamp(), updatedBy: me.uid });
+    b.set(fs.doc(db, "mosques", id, "invites", email), { email, role: "owner", mosque: id, mosqueName: a.name, invitedBy: me.uid, created: fs.serverTimestamp() });
+    b.update(fs.doc(db, "applications", a.id), { status: "approved", mosqueId: id, reviewed: fs.serverTimestamp() });
+    await b.commit();
+    MH.toast(`${a.name} approved`);
+    await confirmInvites([email], 0, (x, sent) => inviteMessage(a.name, x, "owner", sent));
+    await loadMosques(); drawApplications(); published();
+  }
+  // Invites aren't emailed automatically yet, so give the admin a message to send.
+  function inviteMessage(name, email, role, sent) {
+    sendSheet(email, `Assalamu alaikum! You've been added as ${role === "owner" ? "an owner" : "an editor"} of ${name} on MasjidHub.\n\n${steps(email)}\n\nYou can then update iqamah times, events and announcements.`, sent);
+  }
+  const steps = email => `1. Open the email we sent to ${email} and tap the button. That signs you in and accepts the invite; no password needed.\n2. No email? Open ${new URL("account.html", location.href).href}, sign in or create an account with ${email}, and tap Accept on the invite.`;
+  // Emails the invitee a one-tap sign-in link (Firebase's "Sign in to MasjidHub" email). Works whether or not they
+  // have an account yet. Returns false if it couldn't be sent, so the admin knows to send the message themselves.
+  // With server emails on (server/), the invite email goes out by itself when the invite is saved.
+  // Resend: with server emails, touching the invite's "created" time makes the server email it again.
+  const resend = (docRef, email) => MH_DB.SERVER_EMAILS
+    ? fs.setDoc(docRef, { created: fs.serverTimestamp() }, { merge: true }).then(() => true, () => false)
+    : emailInvite(email).then(r => r === true);
+  const emailInvite = email => MH_DB.SERVER_EMAILS ? Promise.resolve("server") : MH_DB.sendInviteLink(email).then(() => true, () => false);
+  // Many emails at once: one per line, or separated by commas, semicolons or spaces. Also accepts "Name <a@b.com>".
+  function parseEmails(text) {
+    const parts = text.split(/[\s,;]+/).map(x => x.replace(/^[<"'(]+|[>"'),.]+$/g, "").toLowerCase()).filter(Boolean);
+    const ok = x => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x);
+    return { valid: [...new Set(parts.filter(ok))], bad: parts.filter(x => x.includes("@") && !ok(x)) };
+  }
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  // After saving invites: with server emails they go out by themselves, so just confirm. Otherwise send Firebase's
+  // sign-in email to each, and only bring up the message to copy if one of them couldn't be sent.
+  async function confirmInvites(emails, skipped, messageFor) {
+    const failed = MH_DB.SERVER_EMAILS ? [] : (await Promise.all(emails.map(async x => (await emailInvite(x)) ? null : x))).filter(Boolean);
+    MH.toast(`Invited ${plural(emails.length, "person").replace("persons", "people")}${skipped ? `; skipped ${skipped} already added` : ""}. ${failed.length ? "" : "Invite emails are on their way."}`);
+    if (failed.length) messageFor(failed[0], false);
+  }
+  // The pending-invites list, folded away so it doesn't crowd the page.
+  // "More" menus on each person: only one open at a time; a click elsewhere or Escape closes it.
+  document.addEventListener("click", ev => document.querySelectorAll(".row-menu[open]").forEach(m => { if (!m.contains(ev.target) || ev.target.closest(".menu button")) m.open = false; }));
+  document.addEventListener("keydown", ev => { if (ev.key === "Escape") document.querySelectorAll(".row-menu[open]").forEach(m => { m.open = false; m.querySelector("summary").focus(); }); });
+  const pendingBox = (title, count, extra, rows) => count ? `<details class="pending"><summary>${title} (${count})</summary>${extra}${rows}</details>` : "";
+
+  function sendSheet(email, text, sent) {
+    const bd = document.createElement("div");
+    bd.className = "sheet-backdrop open";
+    bd.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="im-t"><h2 id="im-t">${sent ? "Invite sent" : "Let them know"}</h2>
+      ${sent === "server" ? `<p class="muted">We emailed <strong>${e(email)}</strong> an invite with a button to join. If it doesn't arrive, ask them to check spam, or send them this:</p>`
+        : sent ? `<p class="muted">We emailed <strong>${e(email)}</strong> a sign-in link. The email only says "Sign in to MasjidHub", so it helps to send this note too, and to check their spam folder:</p>`
+        : sent === false ? `<p class="muted">We couldn't email <strong>${e(email)}</strong> automatically. Send them this:</p>`
+        : `<p class="muted">Send this to <strong>${e(email)}</strong>:</p>`}
+      <textarea readonly style="min-height:200px">${e(text)}</textarea>
+      <div class="actions" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px"><button class="btn" type="button" id="im-copy">Copy message</button><a class="btn ghost" href="mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Your MasjidHub invite")}&body=${encodeURIComponent(text)}">Open in email</a>${sent ? "" : `<button class="btn ghost" type="button" id="im-send">Email them a sign-in link</button>`}<button class="btn ghost" type="button" id="im-x">Done</button></div></div>`;
+    document.body.appendChild(bd);
+    bd.querySelector("#im-copy").onclick = () => navigator.clipboard.writeText(text).then(() => MH.toast("Copied"), () => MH.toast("Select the text and copy it"));
+    bd.querySelector("#im-x").onclick = () => bd.remove();
+    if (bd.querySelector("#im-send")) bd.querySelector("#im-send").onclick = ev => busy(ev.currentTarget, async () => {
+      if (await emailInvite(email)) { MH.toast("Sign-in link sent"); ev.currentTarget.remove(); } else MH.toast("Couldn't send it. Send the message above instead.");
+    });
+    bd.onclick = ev => { if (ev.target === bd) bd.remove(); };
+  }
+
+  /* ---------------- Announcements ---------------- */
+  async function drawAnnouncements() {
+    pane(`<p class="muted">Loading…</p>`);
+    const s = await fs.getDocs(col("announcements"));
+    const list = s.docs.map(d => Object.assign({ id: d.id }, d.data())).sort((a, b) => b.from < a.from ? -1 : 1);
+    const today = MH.ymd(new Date());
+    const status = a => a.until < today ? "Ended" : a.from > today ? "Scheduled" : "Showing now";
+    pane(`<div class="panel"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px"><h2 class="panel-h" style="margin:0">${MH.icon("bell")} Announcements</h2><button class="btn sm" id="new" type="button">${MH.icon("plus")} New announcement</button></div>
+      <p class="small muted">Shown on the home page and your mosque's page between the dates you choose.</p>
+      <div id="form-slot"></div>
+      ${list.length ? list.map(a => `<div class="list-row"><div><strong>${e(a.title)}</strong> <span class="pill ${a.kind === "news" ? "gray" : "gold"}">${a.kind === "janazah" ? "Janazah" : a.kind === "urgent" ? "Urgent" : "News"}</span>
+          <div class="small muted">${status(a)} · ${MH.fmtDate(MH.parseYmd(a.from), { month: "short", day: "numeric" })} to ${MH.fmtDate(MH.parseYmd(a.until), { month: "short", day: "numeric" })}</div></div>
+          <div class="acts"><button class="btn sm ghost" type="button" data-edit="${a.id}">Edit</button><button class="btn sm danger" type="button" data-del="${a.id}">Delete</button></div></div>`).join("")
+        : `<p class="muted" style="margin:0">No announcements yet.</p>`}</div>`);
+    $("new").onclick = () => annForm();
+    $("pane").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => annForm(list.find(a => a.id === b.dataset.edit)));
+    $("pane").querySelectorAll("[data-del]").forEach(b => b.onclick = () => { if (confirm("Delete this announcement?")) busy(b, async () => { await fs.deleteDoc(ref("announcements", b.dataset.del)); drawAnnouncements(); published(); }); });
+  }
+  function annForm(a) {
+    const today = new Date(), wk = new Date(today.getTime() + 7 * 86400000);
+    a = a || { kind: "news", title: "", body: "", from: MH.ymd(today), until: MH.ymd(wk) };
+    $("form-slot").innerHTML = `<form class="panel" id="af" style="margin:12px 0;box-shadow:none" novalidate>
+      <span class="label">Type</span>
+      <div class="seg" id="af-kind" style="margin:8px 0 16px">${[["news", "News"], ["urgent", "Urgent"], ["janazah", "Janazah"]].map(([v, t]) => `<button type="button" data-v="${v}" aria-pressed="${a.kind === v}">${t}</button>`).join("")}</div>
+      <div class="field"><label for="af-t">Title</label><input id="af-t" type="text" maxlength="140" value="${e(a.title)}" required></div>
+      <div class="field"><label for="af-b">Details</label><textarea id="af-b" maxlength="2000">${e(a.body || "")}</textarea></div>
+      <div class="row"><div class="field"><label for="af-f">Show from</label><input id="af-f" type="date" value="${a.from}"></div><div class="field"><label for="af-u">Until</label><input id="af-u" type="date" value="${a.until}"></div></div>
+      <p class="small" id="af-err" role="alert" style="color:var(--danger);min-height:1.2em"></p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" id="af-x">Cancel</button></div></form>`;
+    let kind = a.kind;
+    $("af-kind").onclick = ev => { const b = ev.target.closest("[data-v]"); if (!b) return; kind = b.dataset.v; $("af-kind").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b)); };
+    $("af-x").onclick = () => { $("form-slot").innerHTML = ""; };
+    $("af-t").focus();
+    $("af").onsubmit = ev => {
+      ev.preventDefault();
+      const d = { mosque: current.id, kind, title: $("af-t").value.trim(), body: $("af-b").value.trim(), from: $("af-f").value, until: $("af-u").value, by: me.uid };
+      if (!d.title) return ($("af-err").textContent = "Please add a title.");
+      if (!d.from || !d.until || d.until < d.from) return ($("af-err").textContent = "Please choose dates, with 'Until' on or after 'Show from'.");
+      busy(ev.submitter, async () => {
+        await fs.setDoc(ref("announcements", a.id || `${d.from}-${slug(d.title)}-${rand()}`), Object.assign(d, { created: fs.serverTimestamp() }));
+        MH.toast("Saved"); drawAnnouncements(); published();
+      });
+    };
+  }
+
+  /* ---------------- Events ---------------- */
+  function schedule(x) {
+    const when = x.date ? MH.fmtDate(MH.parseYmd(x.date), { weekday: "short", month: "short", day: "numeric", year: "numeric" })
+      : `${x.recur.every === 2 ? "Every other" : "Every"} ${x.recur.days.map(d => DAYS[d]).join(", ")} · ${x.recur.from} to ${x.recur.to}`;
+    const time = x.after ? `${x.offset != null ? x.offset : 20} min after ${pname(x.after)}, ${x.mins} min` : `${x.start}–${x.end}`;
+    return `${when} · ${time}`;
+  }
+  async function drawEvents() {
+    pane(`<p class="muted">Loading…</p>`);
+    const s = await fs.getDocs(col("events"));
+    const today = MH.ymd(new Date());
+    const list = s.docs.map(d => Object.assign({ id: d.id }, d.data()));
+    const ended = x => (x.date || x.recur.to) < today;
+    list.sort((a, b) => ended(a) - ended(b) || (a.date || a.recur.from).localeCompare(b.date || b.recur.from));
+    const old = list.filter(ended);
+    pane(`<div class="panel"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px"><h2 class="panel-h" style="margin:0">${MH.icon("calendar")} Events</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm ghost" id="imp" type="button">${MH.icon("download")} Import</button><button class="btn sm" id="new" type="button">${MH.icon("plus")} New event</button></div></div>
+      <div id="form-slot"></div>
+      ${list.map(x => `<div class="list-row"${ended(x) ? ' style="opacity:.6"' : ""}><div><strong>${e(x.title)}</strong>${x.sample ? ' <span class="pill gray">Time not confirmed</span>' : ""}${x.rsvp ? ' <span class="pill">RSVP</span>' : ""}${x.volunteer ? ' <span class="pill gold">Volunteers</span>' : ""}${ended(x) ? ' <span class="pill gray">Ended</span>' : ""}
+          <div class="small muted">${e(schedule(x))}</div></div>
+          <div class="acts"><button class="btn sm ghost" type="button" data-edit="${e(x.id)}">Edit</button><button class="btn sm ghost" type="button" data-copy="${e(x.id)}" aria-label="Copy ${e(x.title)}">Copy</button><button class="btn sm danger" type="button" data-del="${e(x.id)}">Delete</button></div></div>`).join("") || `<p class="muted" style="margin:0">No events yet. Add one, or import them from your calendar or a spreadsheet.</p>`}
+      ${old.length ? `<div class="link-acts" style="margin-top:12px"><button type="button" class="danger" id="clear-old">Delete the ${old.length} ended event${old.length === 1 ? "" : "s"}</button></div>` : ""}</div>`);
+    $("new").onclick = () => eventForm();
+    $("imp").onclick = () => importForm(list);
+    $("pane").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => eventForm(list.find(x => x.id === b.dataset.edit)));
+    // Copy: the same event as a new one, for a series that changes date or a program that runs again.
+    $("pane").querySelectorAll("[data-copy]").forEach(b => b.onclick = () => {
+      const x = Object.assign({}, list.find(z => z.id === b.dataset.copy)); delete x.id;
+      eventForm(x); MH.toast("A copy is open. Change what's different, then save.");
+    });
+    if ($("clear-old")) $("clear-old").onclick = ev => {
+      if (!confirm(`Delete ${old.length} ended event${old.length === 1 ? "" : "s"}? This can't be undone.`)) return;
+      busy(ev.currentTarget, async () => {
+        const b = fs.writeBatch(db); old.forEach(x => b.delete(ref("events", x.id))); await b.commit();
+        MH.toast("Ended events deleted"); drawEvents(); published();
+      });
+    };
+    $("pane").querySelectorAll("[data-del]").forEach(b => b.onclick = () => { if (confirm("Delete this event? People who signed up won't be told automatically.")) busy(b, async () => { await fs.deleteDoc(ref("events", b.dataset.del)); drawEvents(); published(); }); });
+  }
+
+  /* Import: a calendar file or spreadsheet rows become events (assets/js/import.js), shown for checking first. */
+  function importForm(existing) {
+    $("form-slot").innerHTML = `<div class="panel" id="imf" style="margin:12px 0;box-shadow:none">
+      <h3 style="margin:0 0 6px">Import events</h3>
+      <p class="small muted" style="margin:0 0 14px">Bring in events you already keep somewhere else. You'll see them all before anything is saved, and past events are left out.</p>
+      <div class="field"><label for="im-file">A calendar file (.ics) or spreadsheet (.csv)</label><input id="im-file" type="file" accept=".ics,.csv,.tsv,.txt,text/calendar,text/csv">
+        <span class="hint">Google Calendar: Settings, then Import and export, then Export. Excel or Google Sheets: File, then Download, then CSV.</span></div>
+      <div class="field"><label for="im-text">Or paste rows from a spreadsheet</label><textarea id="im-text" rows="5" spellcheck="false" placeholder="Title, Date, Start, End, Place, Description, Cost"></textarea>
+        <span class="hint">One event per row, in this order: Title, Date, Start, End, Place, Description, Cost. Or keep your own column order with a header row. <button type="button" class="link-btn" id="im-tpl">Download a template</button></span></div>
+      <p class="small" id="im-err" role="alert" style="color:var(--danger);min-height:1.2em"></p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn sm" type="button" id="im-go">Preview</button><button class="btn sm ghost" type="button" id="im-x">Cancel</button></div>
+      <div id="im-prev" aria-live="polite"></div></div>`;
+    $("im-x").onclick = () => { $("form-slot").innerHTML = ""; };
+    $("im-tpl").onclick = () => MH.download("masjidhub-events-template.csv", MH_IMPORT.TEMPLATE, "text/csv");
+    $("im-file").onchange = () => { if ($("im-file").files[0]) run(); };
+    $("im-go").onclick = run;
+    let items = [];
+    const key = x => (x.title || "").toLowerCase() + "|" + (x.date || (x.recur && x.recur.from) || "");
+    const have = new Set(existing.map(key));
+    async function run() {
+      $("im-err").textContent = "";
+      const f = $("im-file").files[0], text = f ? await f.text() : $("im-text").value;
+      if (!text.trim()) return ($("im-err").textContent = "Choose a file or paste some rows first.");
+      items = MH_IMPORT.parse(text, f ? f.name : "").slice(0, 300);
+      items.forEach(it => { if (!it.error && have.has(key(it.ev))) it.dupe = true; it.on = !it.error && !it.dupe; });
+      draw();
+      $("im-prev").scrollIntoView({ block: "nearest" });
+    }
+    function draw() {
+      const n = items.filter(x => x.on).length;
+      $("im-prev").innerHTML = !items.length ? `<p class="muted" style="margin:16px 0 0">No upcoming events found${items.past ? ` (${items.past} past ones left out)` : ""}. Check the file, or the columns if you pasted rows.</p>`
+        : `<h3 style="margin:20px 0 4px">${items.length} event${items.length === 1 ? "" : "s"} found</h3>
+        <p class="small muted" style="margin:0 0 8px">${items.past ? `${items.past} past event${items.past === 1 ? " was" : "s were"} left out. ` : ""}Imported events are for all ages with no interest tags. Edit one after importing to add those, or to turn on RSVPs.</p>
+        ${items.map((it, i) => `<label class="check" style="margin:0;padding:10px 0;border-top:1px solid var(--line)"><input type="checkbox" data-i="${i}"${it.on ? " checked" : ""}${it.error ? " disabled" : ""}>
+          <span><strong>${e(it.ev.title || "(no title)")}</strong>
+          ${it.error ? `<span class="small" style="display:block;color:var(--danger)">Can't import: ${e(it.error)}</span>` : `<span class="small muted" style="display:block">${e(schedule(it.ev))}${it.ev.place ? " · " + e(it.ev.place) : ""}</span>`}
+          ${it.dupe ? `<span class="small muted" style="display:block">Looks like it's already in your events, so it's unticked.</span>` : ""}
+          ${it.error ? "" : it.warn.map(w => `<span class="small muted" style="display:block">${e(w)}</span>`).join("")}</span></label>`).join("")}
+        <button class="btn" type="button" id="im-save" style="margin-top:12px"${n ? "" : " disabled"}>Add ${n} event${n === 1 ? "" : "s"}</button>`;
+      $("im-prev").querySelectorAll("[data-i]").forEach(c => c.onchange = () => { items[+c.dataset.i].on = c.checked; draw(); });
+      if ($("im-save")) $("im-save").onclick = ev => busy(ev.currentTarget, async () => {
+        const pick = items.filter(x => x.on), b = fs.writeBatch(db);
+        pick.forEach(it => b.set(ref("events", `${slug(it.ev.title)}-${rand()}`), Object.assign({ mosque: current.id, ages: [0, 120], audience: "all", interests: [], rsvp: false, volunteer: false, sample: false }, it.ev, { updated: fs.serverTimestamp() })));
+        await b.commit();
+        MH.toast(`${pick.length} event${pick.length === 1 ? "" : "s"} added`); drawEvents(); published();
+      });
+    }
+  }
+
+  function eventForm(x) {
+    const today = MH.ymd(new Date());
+    x = x || { title: "", desc: "", place: current.short || "", cost: "Free", date: today, start: "19:00", end: "20:30", ages: [0, 120], audience: "all", interests: [] };
+    const rec = !!x.recur, aft = !!x.after, r = x.recur || { days: [], from: today, to: MH.ymd(new Date(Date.now() + 90 * 86400000)), every: 1 };
+    $("form-slot").innerHTML = `<form class="panel" id="ef" style="margin:12px 0;box-shadow:none" novalidate>
+      <div class="field"><label for="ef-t">Title</label><input id="ef-t" type="text" maxlength="140" value="${e(x.title)}"></div>
+      <div class="field"><label for="ef-d">Description</label><textarea id="ef-d" maxlength="2000">${e(x.desc || "")}</textarea></div>
+      <div class="row"><div class="field"><label for="ef-p">Place</label><input id="ef-p" type="text" maxlength="200" value="${e(x.place || "")}"></div><div class="field"><label for="ef-c">Cost or registration</label><input id="ef-c" type="text" maxlength="200" value="${e(x.cost || "")}"></div></div>
+
+      <span class="label">When</span>
+      <div class="seg" id="ef-rec" style="margin:8px 0 14px"><button type="button" data-v="0" aria-pressed="${!rec}">One day</button><button type="button" data-v="1" aria-pressed="${rec}">Repeats weekly</button></div>
+      <div id="ef-one" ${rec ? "hidden" : ""}><div class="field"><label for="ef-date">Date</label><input id="ef-date" type="date" value="${x.date || today}"></div></div>
+      <div id="ef-many" ${rec ? "" : "hidden"}>
+        <span class="label">On</span>
+        <div class="days" id="ef-days" style="margin:8px 0 14px">${DAYS.map((d, i) => `<button type="button" class="chip" data-d="${i}" aria-pressed="${r.days.includes(i)}">${d}</button>`).join("")}</div>
+        <div class="row"><div class="field"><label for="ef-from">Starting</label><input id="ef-from" type="date" value="${r.from}"></div><div class="field"><label for="ef-to">Ending</label><input id="ef-to" type="date" value="${r.to}"></div></div>
+        <label class="check"><input type="checkbox" id="ef-every"${r.every === 2 ? " checked" : ""}> <span>Every other week</span></label>
+      </div>
+
+      <span class="label">Time</span>
+      <div class="seg" id="ef-aft" style="margin:8px 0 14px"><button type="button" data-v="0" aria-pressed="${!aft}">Set times</button><button type="button" data-v="1" aria-pressed="${aft}">After a prayer</button></div>
+      <div id="ef-clock" ${aft ? "hidden" : ""} class="row"><div class="field"><label for="ef-s">Starts</label><input id="ef-s" type="time" value="${x.start || "19:00"}"></div><div class="field"><label for="ef-e">Ends</label><input id="ef-e" type="time" value="${x.end || "20:30"}"></div></div>
+      <div id="ef-prayer" ${aft ? "" : "hidden"}>
+        <div class="row"><div class="field"><label for="ef-ap">After</label><select id="ef-ap">${FIVE.map(p => `<option value="${p}"${x.after === p ? " selected" : ""}>${pname(p)}</option>`).join("")}</select></div>
+          <div class="field"><label for="ef-off">Starts this many minutes after the adhan</label><input id="ef-off" type="number" min="0" max="180" value="${x.offset != null ? x.offset : 20}"></div></div>
+        <div class="field"><label for="ef-mins">Lasts (minutes)</label><input id="ef-mins" type="number" min="5" max="720" value="${x.mins || 60}"></div>
+      </div>
+
+      <span class="label">Who it's for</span>
+      <div class="row" style="margin-top:8px"><div class="field"><label for="ef-a1">Youngest age</label><input id="ef-a1" type="number" min="0" max="120" value="${(x.ages || [0, 120])[0]}"></div><div class="field"><label for="ef-a2">Oldest age</label><input id="ef-a2" type="number" min="0" max="120" value="${(x.ages || [0, 120])[1]}"></div></div>
+      <div class="field"><label for="ef-aud">Audience</label><select id="ef-aud">${[["all", "Everyone"], ["sisters", "Sisters"], ["brothers", "Brothers"], ["girls", "Girls"]].map(([v, t]) => `<option value="${v}"${x.audience === v ? " selected" : ""}>${t}</option>`).join("")}</select></div>
+      <span class="label">Interests</span>
+      <div class="chips" id="ef-int" style="margin:8px 0 16px">${MH_DATA.interests.map(i => `<button type="button" class="chip" data-i="${i.id}" aria-pressed="${(x.interests || []).includes(i.id)}">${e(i.t)}</button>`).join("")}</div>
+
+      <label class="check"><input type="checkbox" id="ef-rsvp"${x.rsvp ? " checked" : ""}> <span><strong>Take RSVPs.</strong> Shows an "I'm going" button; you see who's coming under Sign-ups.</span></label>
+      <label class="check"><input type="checkbox" id="ef-vol"${x.volunteer ? " checked" : ""}> <span><strong>Ask for volunteers.</strong> Shows a "Volunteer" button.</span></label>
+      <label class="check"><input type="checkbox" id="ef-sample"${x.sample ? " checked" : ""}> <span><strong>Time not confirmed yet.</strong> The event says "Confirm with the mosque".</span></label>
+      <p class="small" id="ef-err" role="alert" style="color:var(--danger);min-height:1.2em"></p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" type="submit">Save event</button><button class="btn ghost" type="button" id="ef-x">Cancel</button></div></form>`;
+    const seg = (id, on) => $(id).onclick = ev => { const b = ev.target.closest("[data-v]"); if (!b) return; $(id).querySelectorAll("button").forEach(z => z.setAttribute("aria-pressed", z === b)); on(b.dataset.v === "1"); };
+    seg("ef-rec", v => { $("ef-one").hidden = v; $("ef-many").hidden = !v; });
+    seg("ef-aft", v => { $("ef-clock").hidden = v; $("ef-prayer").hidden = !v; });
+    const toggles = id => $(id).onclick = ev => { const b = ev.target.closest(".chip"); if (b) b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"); };
+    toggles("ef-days"); toggles("ef-int");
+    $("ef-x").onclick = () => { $("form-slot").innerHTML = ""; };
+    $("ef-t").focus();
+    $("ef").onsubmit = ev => {
+      ev.preventDefault();
+      const err = m => { $("ef-err").textContent = m; };
+      const on = id => $(id).querySelector('[aria-pressed="true"]').dataset.v === "1";
+      const d = { mosque: current.id, title: $("ef-t").value.trim(), desc: $("ef-d").value.trim(), place: $("ef-p").value.trim(), cost: $("ef-c").value.trim(),
+        ages: [+$("ef-a1").value || 0, +$("ef-a2").value || 120], audience: $("ef-aud").value,
+        interests: [...$("ef-int").querySelectorAll('[aria-pressed="true"]')].map(b => b.dataset.i),
+        rsvp: $("ef-rsvp").checked, volunteer: $("ef-vol").checked, sample: $("ef-sample").checked };
+      if (!d.title) return err("Please add a title.");
+      if (d.ages[0] > d.ages[1]) return err("The youngest age is above the oldest age.");
+      if (on("ef-rec")) {
+        const days = [...$("ef-days").querySelectorAll('[aria-pressed="true"]')].map(b => +b.dataset.d);
+        if (!days.length) return err("Pick at least one day of the week.");
+        if (!$("ef-from").value || !$("ef-to").value || $("ef-to").value < $("ef-from").value) return err("Please choose start and end dates, with the end after the start.");
+        d.recur = { days, from: $("ef-from").value, to: $("ef-to").value, every: $("ef-every").checked ? 2 : 1 };
+      } else {
+        if (!$("ef-date").value) return err("Please choose a date.");
+        d.date = $("ef-date").value;
+      }
+      if (on("ef-aft")) {
+        d.after = $("ef-ap").value; d.offset = Math.max(0, Math.min(180, Math.round(+$("ef-off").value || 0))); d.mins = Math.max(5, Math.min(720, Math.round(+$("ef-mins").value || 60)));
+      } else {
+        if (!$("ef-s").value || !$("ef-e").value || $("ef-e").value <= $("ef-s").value) return err("Please set a start and end time, with the end after the start.");
+        d.start = $("ef-s").value; d.end = $("ef-e").value;
+      }
+      busy(ev.submitter, async () => {
+        // setDoc replaces the whole event, so switching e.g. "after a prayer" back to set times clears the old fields.
+        await fs.setDoc(ref("events", x.id || `${slug(d.title)}-${rand()}`), Object.assign(d, { updated: fs.serverTimestamp() }));
+        MH.toast("Event saved"); drawEvents(); published();
+      });
+    };
+  }
+
+  /* ---------------- Prayer times (iqamah and Jumu'ah) ---------------- */
+  function drawTimes() {
+    const iq = current.iqamah || {}, ju = current.jumuah || [];
+    const t = MH.prayerTimes(new Date(), current.lat, current.lng, { method: current.method || "ISNA", asr: "standard" });
+    const mode = v => !v ? "none" : v[0] === "+" ? "after" : "fixed";
+    pane(`<form class="panel" id="tf" novalidate><h2 class="panel-h">${MH.icon("clock")} Iqamah times</h2>
+      <p class="small muted">For each prayer, set a fixed time, or a number of minutes after the adhan (it then moves with the adhan through the year). Today's adhan is shown for reference.</p>
+      ${FIVE.map(p => { const v = iq[p] || "", m = mode(v); return `<div class="setting-row" style="align-items:end;flex-wrap:wrap">
+        <div style="flex:1 1 140px"><strong>${pname(p)}</strong><div class="small muted">Adhan today ${MH.fmtTime(t[p])}</div></div>
+        <div class="field" style="margin:0;flex:1 1 170px"><label class="sr-only" for="tm-${p}">${pname(p)} iqamah type</label><select id="tm-${p}" data-p="${p}">
+          <option value="none"${m === "none" ? " selected" : ""}>Not set</option><option value="fixed"${m === "fixed" ? " selected" : ""}>Fixed time</option><option value="after"${m === "after" ? " selected" : ""}>Minutes after adhan</option></select></div>
+        <div class="field" style="margin:0;flex:1 1 130px" id="tv-wrap-${p}" ${m === "none" ? "hidden" : ""}><label class="sr-only" for="tv-${p}">${pname(p)} iqamah</label>
+          <input id="tv-${p}" type="${m === "after" ? "number" : "time"}" ${m === "after" ? 'min="0" max="90"' : ""} value="${m === "after" ? v.slice(1) : m === "fixed" ? v : ""}"></div></div>`; }).join("")}
+      <h2 class="panel-h" style="margin-top:22px">${MH.icon("mosque")} Jumu'ah</h2>
+      <p class="small muted">Khutbah start times, earliest first. Leave empty to hide.</p>
+      <div class="iq-grid">${[0, 1, 2, 3].map(i => `<div class="field" style="margin:0"><label for="ju-${i}">${["First", "Second", "Third", "Fourth"][i]} khutbah</label><input id="ju-${i}" type="time" value="${ju[i] || ""}"></div>`).join("")}</div>
+      <p class="small" id="tf-err" role="alert" style="color:var(--danger);min-height:1.2em"></p>
+      <button class="btn" type="submit">Save times</button>
+      ${current.updated ? `<p class="small muted" style="margin:12px 0 0">Last saved ${new Date(current.updated.seconds * 1000).toLocaleString()}</p>` : ""}</form>`);
+    FIVE.forEach(p => $("tm-" + p).onchange = ev => {
+      const m = ev.target.value, inp = $("tv-" + p);
+      $("tv-wrap-" + p).hidden = m === "none";
+      inp.type = m === "after" ? "number" : "time"; inp.value = m === "after" ? "10" : "";
+      if (m === "after") { inp.min = 0; inp.max = 90; } else { inp.removeAttribute("min"); inp.removeAttribute("max"); }
+    });
+    $("tf").onsubmit = ev => {
+      ev.preventDefault();
+      const iqamah = {};
+      for (const p of FIVE) {
+        const m = $("tm-" + p).value, v = $("tv-" + p).value;
+        if (m === "none") continue;
+        if (m === "after") { const n = Math.round(+v); if (!(n >= 0 && n <= 90)) return ($("tf-err").textContent = `${pname(p)}: minutes after the adhan should be 0 to 90.`); iqamah[p] = "+" + n; }
+        else { if (!/^\d\d:\d\d$/.test(v)) return ($("tf-err").textContent = `${pname(p)}: please set a time.`); iqamah[p] = v; }
+      }
+      const jumuah = [0, 1, 2, 3].map(i => $("ju-" + i).value).filter(Boolean).sort();
+      busy(ev.submitter, async () => {
+        await fs.updateDoc(fs.doc(db, "mosques", current.id), { iqamah, jumuah, updated: fs.serverTimestamp(), updatedBy: me.uid });
+        Object.assign(current, { iqamah, jumuah, updated: { seconds: Date.now() / 1000 } });
+        MH.toast("Times saved. They're live now."); drawTimes(); published();
+      });
+    };
+  }
+
+  /* ---------------- Sign-ups ---------------- */
+  async function drawSignups() {
+    pane(`<p class="muted">Loading…</p>`);
+    const today = MH.ymd(new Date());
+    const s = await fs.getDocs(fs.query(col("rsvps"), fs.where("date", ">=", today)));
+    const groups = {};
+    s.docs.map(d => d.data()).forEach(r => { const k = r.event + "_" + r.date; (groups[k] = groups[k] || { title: r.title || r.event, date: r.date, kind: r.kind, people: [] }).people.push(r); });
+    const list = Object.values(groups).sort((a, b) => a.date.localeCompare(b.date));
+    pane(`<div class="panel"><h2 class="panel-h">${MH.icon("users")} Upcoming sign-ups</h2>
+      <p class="small muted">From events where you turned on RSVPs or volunteers. Names are private to your mosque's team.</p>
+      ${list.length ? list.map(g => `<div class="list-row" style="align-items:flex-start"><div><strong>${e(g.title)}</strong>
+          <div class="small muted">${MH.fmtDate(MH.parseYmd(g.date), { weekday: "short", month: "short", day: "numeric" })} · ${g.people.reduce((n, p) => n + (p.party || 1), 0)} ${g.kind === "volunteer" ? "volunteering" : "going"}</div>
+          <div class="small" style="margin-top:6px">${g.people.map(p => e(p.name)).join(", ")}</div></div></div>`).join("")
+        : `<p class="muted" style="margin:0">No sign-ups yet. Turn on "Take RSVPs" or "Ask for volunteers" on an event to get them.</p>`}</div>`);
+  }
+
+  /* ---------------- Mosque info (owners) ---------------- */
+  function drawInfo() {
+    const m = current, f = (id, label, v, type, hint) => `<div class="field"><label for="${id}">${label}</label><input id="${id}" type="${type || "text"}" value="${e(v || "")}">${hint ? `<span class="hint">${hint}</span>` : ""}</div>`;
+    pane(`<form class="panel" id="mf" novalidate><h2 class="panel-h">${MH.icon("mosque")} Mosque info</h2>
+      ${f("mf-name", "Full name", m.name)}${f("mf-short", "Short name", m.short, "text", "Used where space is tight, like MCGP.")}
+      ${f("mf-addr", "Address", m.address, "text", "To move the map pin, ask the MasjidHub team.")}
+      <div class="row">${f("mf-phone", "Phone", m.phone, "tel")}${f("mf-email", "Public email", m.email, "email")}</div>
+      ${f("mf-web", "Website", m.website, "url")}${f("mf-don", "Donation page", m.donateUrl, "url", "Where the Donate buttons send people: your own giving page (LaunchGood, PayPal, your website).")}
+      <div class="field"><label for="mf-about">About</label><textarea id="mf-about" maxlength="1000">${e(m.about || "")}</textarea></div>
+      ${f("mf-values", "Tagline", m.values)}
+      <div class="field"><label for="mf-feat">What you offer</label><input id="mf-feat" type="text" value="${e((m.features || []).join(", "))}"><span class="hint">Separate with commas, like: Jumu'ah, Parking, Weekend school</span></div>
+      <div class="field"><label for="mf-method">Prayer time method</label><select id="mf-method">${Object.entries(MH.METHODS).map(([k, x]) => `<option value="${k}"${(m.method || "ISNA") === k ? " selected" : ""}>${x.t}</option>`).join("")}</select></div>
+      ${roles.perms.mosques ? `<label class="check"><input type="checkbox" id="mf-pub"${m.published ? " checked" : ""}> <span><strong>Show on MasjidHub</strong> (site admins only)</span></label>
+        <label class="check"><input type="checkbox" id="mf-ver"${m.verified ? " checked" : ""}> <span><strong>Verified by MasjidHub</strong> (site admins only). Tick once you've confirmed the team really runs this mosque. The page shows a Verified badge.</span></label>`
+        : m.verified ? `<p class="small muted">${MH.icon("shield")} Verified by MasjidHub</p>` : ""}
+      <p class="small" id="mf-err" role="alert" style="color:var(--danger);min-height:1.2em"></p>
+      <button class="btn" type="submit">Save</button></form>`);
+    $("mf").onsubmit = ev => {
+      ev.preventDefault();
+      const v = id => $(id).value.trim(), url = s => !s || /^https:\/\//.test(s);
+      const d = { name: v("mf-name"), short: v("mf-short") || v("mf-name").slice(0, 28), address: v("mf-addr"), phone: v("mf-phone"), email: v("mf-email"), website: v("mf-web"), donateUrl: v("mf-don"),
+        about: v("mf-about"), values: v("mf-values"), features: v("mf-feat").split(",").map(s => s.trim()).filter(Boolean).slice(0, 30), method: $("mf-method").value,
+        updated: fs.serverTimestamp(), updatedBy: me.uid };
+      if (d.name.length < 2) return ($("mf-err").textContent = "Please add the mosque's name.");
+      if (!url(d.website) || !url(d.donateUrl)) return ($("mf-err").textContent = "Links must start with https://");
+      if ($("mf-pub")) { d.published = $("mf-pub").checked; if ($("mf-ver").checked !== !!m.verified) d.verified = $("mf-ver").checked; }
+      busy(ev.submitter, async () => {
+        await fs.updateDoc(fs.doc(db, "mosques", current.id), d);
+        Object.assign(current, d); MH.toast("Saved"); draw(); published();
+      });
+    };
+  }
+
+  /* ---------------- Calendar assistant (a test) ---------------- */
+  /* Chat with Claude about this mosque's events. The API key stays on the server (server/assistant.js); this page
+     sends the conversation with the person's sign-in and the test code. The assistant can only propose changes:
+     each one shows as a card, and nothing is saved until the person confirms it here, with their own account. */
+  const ASSISTANT_URL = "https://us-central1-masjidhub-mc2.cloudfunctions.net/assistant";
+  const CODE_KEY = "mh:assistant-code";
+  const chats = {};   // per mosque, for this visit only
+  const codeGet = () => { try { return sessionStorage.getItem(CODE_KEY) || ""; } catch (ex) { return ""; } };
+  const codeSet = v => { try { v ? sessionStorage.setItem(CODE_KEY, v) : sessionStorage.removeItem(CODE_KEY); } catch (ex) { /* private mode */ } };
+  async function callAssistant(data) {
+    const token = await me.getIdToken();
+    let res;
+    try {
+      res = await fetch(ASSISTANT_URL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: JSON.stringify({ data }) });
+    } catch (ex) { throw new Error("Couldn't reach the assistant. Check your connection."); }
+    const j = await res.json().catch(() => ({}));
+    if (j.error) { const err = new Error(j.error.message || "The assistant couldn't answer."); err.status = j.error.status; throw err; }
+    if (!res.ok || !j.result) throw new Error(res.status === 404 ? "The assistant isn't switched on yet." : "The assistant couldn't answer. Try again.");
+    return j.result;
+  }
+  const fmtReply = t => e(t).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  const STATUS = { added: "Added", saved: "Saved", deleted: "Deleted", skipped: "Skipped" };
+
+  function drawAssistant() {
+    if (!codeGet()) {
+      pane(`<form class="panel" id="ac-form" novalidate><h2 class="panel-h">${MH.icon("sparkle")} Calendar assistant <span class="nav-tag">Test</span></h2>
+        <p class="small muted">Ask in plain words: "what's on next week?", "add a youth halaqa every Friday after Isha in December", "move the bazaar to Sunday". It suggests changes, and you confirm each one before anything is saved.</p>
+        <p class="small muted">While we test it, you need the test code from the MasjidHub team.</p>
+        <div class="field"><label for="ac-code">Test code</label><input id="ac-code" type="password" autocomplete="off" spellcheck="false"></div>
+        <p class="small" id="ac-err" role="alert" style="color:var(--danger);min-height:1.2em"></p>
+        <button class="btn sm" type="submit">Unlock</button></form>`);
+      $("ac-form").onsubmit = ev => {
+        ev.preventDefault();
+        const v = $("ac-code").value.trim();
+        if (!v) return ($("ac-err").textContent = "Please enter the code.");
+        busy(ev.submitter, async () => {
+          try { await callAssistant({ mosque: current.id, passcode: v, check: true }); }
+          catch (ex) { $("ac-err").textContent = ex.message; return; }
+          codeSet(v); drawAssistant();
+        });
+      };
+      return;
+    }
+    const chat = chats[current.id] = chats[current.id] || { turns: [], cards: [] };
+    const IDEAS = ["What's on this week?", "Which events have no confirmed time?", "Add a family night next Saturday from 6:30 to 8:30 PM"];
+    pane(`<div class="panel"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <h2 class="panel-h" style="margin:0">${MH.icon("sparkle")} Calendar assistant <span class="nav-tag">Test</span></h2>
+        <div class="link-acts" style="margin:0"><button type="button" id="ac-new">New conversation</button><button type="button" id="ac-lock">Forget code</button></div></div>
+      <p class="small muted" style="margin:6px 0 0">It only knows ${e(current.short || current.name)}'s events. Nothing is saved until you confirm it. Messages go to Anthropic's Claude to be answered.</p>
+      <div class="chat-log" id="ac-log" aria-live="polite"></div>
+      <div class="chips" id="ac-ideas" ${chat.turns.length ? "hidden" : ""}>${IDEAS.map(x => `<button type="button" class="chip" data-idea="${e(x)}">${e(x)}</button>`).join("")}</div>
+      <form id="ac-send" class="chat-input" novalidate><label for="ac-text" class="sr-only">Message</label>
+        <textarea id="ac-text" rows="2" maxlength="2000" placeholder="Ask about or change your events"></textarea>
+        <button class="btn sm" type="submit">Send</button></form></div>`);
+    const log = $("ac-log");
+    const cardHtml = c => `<div class="proposal" data-card="${e(c.id)}">
+        <p class="small" style="margin:0 0 2px"><strong>${c.action === "create" ? "Add" : c.action === "update" ? "Change" : "Delete"}:</strong> ${e(c.summary)}</p>
+        ${c.action === "delete" ? `<p class="small muted" style="margin:0">${e(c.before.title)} · ${e(schedule(c.before))}</p>`
+          : `<p class="small muted" style="margin:0">${e(c.after.title)} · ${e(schedule(c.after))}${c.after.place ? " · " + e(c.after.place) : ""}${c.after.cost ? " · " + e(c.after.cost) : ""}</p>
+             ${c.action === "update" ? `<p class="small muted" style="margin:2px 0 0">Was: ${e(schedule(c.before))}${c.before.place ? " · " + e(c.before.place) : ""}</p>` : ""}`}
+        ${c.status ? `<p class="small" style="margin:8px 0 0"><strong>${STATUS[c.status]}</strong></p>`
+          : `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn sm${c.action === "delete" ? " danger" : ""}" type="button" data-ok="${e(c.id)}">${c.action === "create" ? "Add event" : c.action === "update" ? "Save change" : "Delete event"}</button><button class="btn sm ghost" type="button" data-skip="${e(c.id)}">Skip</button></div>`}</div>`;
+    function drawLog() {
+      log.innerHTML = chat.turns.map((t, i) => `<div class="amsg ${t.role === "user" ? "me" : "bot"}"><div class="bubble">${t.role === "user" ? e(t.text) : fmtReply(t.text)}</div>
+        ${t.role === "assistant" ? chat.cards.filter(c => c.turn === i).map(cardHtml).join("") : ""}</div>`).join("")
+        + (chat.waiting ? `<div class="amsg bot"><div class="bubble muted">Thinking…</div></div>` : "");
+      log.querySelectorAll("[data-ok]").forEach(b => b.onclick = () => busy(b, () => apply(chat.cards.find(c => c.id === b.dataset.ok))));
+      log.querySelectorAll("[data-skip]").forEach(b => b.onclick = () => { chat.cards.find(c => c.id === b.dataset.skip).status = "skipped"; drawLog(); });
+      log.scrollTop = log.scrollHeight;
+    }
+    async function apply(c) {
+      if (c.action === "delete") await fs.deleteDoc(ref("events", c.eventId));
+      else {
+        const d = Object.assign({}, c.after, { mosque: current.id, updated: fs.serverTimestamp() });
+        await fs.setDoc(ref("events", c.action === "create" ? `${slug(d.title)}-${rand()}` : c.eventId), d);
+      }
+      c.status = c.action === "create" ? "added" : c.action === "update" ? "saved" : "deleted";
+      MH.toast(STATUS[c.status]); drawLog(); published();
+    }
+    // What the assistant sees of earlier turns: its reply, plus what happened to each change it proposed.
+    const asSent = () => chat.turns.map((t, i) => {
+      const cards = chat.cards.filter(c => c.turn === i);
+      return { role: t.role, text: t.text + (cards.length ? `\n\n[Changes shown to confirm: ${cards.map(c => `${c.summary} (${c.status ? STATUS[c.status].toLowerCase() : "not confirmed yet"})`).join("; ")}]` : "") };
+    });
+    async function send(text) {
+      if (!text || chat.waiting) return;
+      if (chat.turns.length >= 19) return MH.toast("This conversation is long. Start a new one.");
+      chat.turns.push({ role: "user", text }); chat.waiting = true; $("ac-ideas").hidden = true; drawLog();
+      try {
+        const r = await callAssistant({ mosque: current.id, passcode: codeGet(), messages: asSent() });
+        chat.turns.push({ role: "assistant", text: r.reply });
+        (r.proposals || []).forEach(p => chat.cards.push(Object.assign(p, { turn: chat.turns.length - 1 })));
+      } catch (ex) {
+        chat.turns.pop();
+        if (ex.status === "PERMISSION_DENIED" && /code/i.test(ex.message)) { codeSet(""); MH.toast(ex.message); chat.waiting = false; return drawAssistant(); }
+        MH.toast(ex.message); $("ac-text").value = text;
+      } finally { chat.waiting = false; }
+      drawLog();
+    }
+    $("ac-send").onsubmit = ev => { ev.preventDefault(); const t = $("ac-text").value.trim(); $("ac-text").value = ""; send(t); };
+    $("ac-text").onkeydown = ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); $("ac-send").requestSubmit(); } };
+    $("ac-ideas").onclick = ev => { const b = ev.target.closest("[data-idea]"); if (b) send(b.dataset.idea); };
+    $("ac-new").onclick = () => { chats[current.id] = { turns: [], cards: [] }; drawAssistant(); };
+    $("ac-lock").onclick = () => { codeSet(""); drawAssistant(); };
+    drawLog();
+  }
+
+  /* ---------------- Plan and giving (owners) ---------------- */
+  /* A preview, so the place exists when pricing and giving are ready. Nothing here charges or pays anything.
+     The team's finance plan is a yearly fee plus a share of giving that comes through MasjidHub; neither is final,
+     so owners see "free during early access" and only site admins see the proposal and the calculator.
+     When giving launches, payouts go through a payment provider (such as Stripe Connect) straight to the mosque's
+     own account; card and bank details must never be stored in Firestore. */
+  const PROPOSED = { yearly: 1500, share: null };   // share: percent of giving through MasjidHub, not decided yet
+  const money = n => "$" + (Math.round(n * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
+  function drawPlan() {
+    const m = current;
+    pane(`<div class="panel"><h2 class="panel-h">${MH.icon("star")} Your plan</h2>
+        <p style="margin:0 0 8px"><span class="pill">Early access</span> <strong>Free</strong></p>
+        <p class="small muted" style="margin:0">${e(m.short || m.name)} uses MasjidHub at no cost during early access. Nothing is charged automatically, and any paid plan is agreed with your board in writing first.</p>
+        <p class="small muted" style="margin:10px 0 0">${MH.icon("shield")} ${m.verified ? "Verified by MasjidHub: we've confirmed your team runs this mosque." : "Not verified yet. The MasjidHub team marks a mosque verified once they've confirmed who runs it."}</p></div>
+      <div class="panel"><h2 class="panel-h">${MH.icon("heart")} Giving through MasjidHub <span class="nav-tag">Preview</span></h2>
+        <p class="small muted" style="margin:0 0 10px">Coming later. Today your Donate buttons send people to your own donation page (set it under Mosque info). When this launches, people can give to ${e(m.short || m.name)} inside the app:</p>
+        <ol class="small" style="margin:0 0 14px;padding-inline-start:20px;line-height:1.6">
+          <li style="margin-bottom:6px"><strong>Connect your mosque's account</strong> through a secure payment provider. Money goes straight to your mosque; MasjidHub never sees card or bank details.</li>
+          <li style="margin-bottom:6px"><strong>Choose your causes:</strong> general fund, zakat, building, food pantry, or your own.</li>
+          <li><strong>See what came in,</strong> by cause and month, ready for your treasurer.</li></ol>
+        <button class="btn sm" type="button" disabled>Connect payouts (not available yet)</button></div>
+      ${roles.perms.mosques ? `<div class="panel"><h2 class="panel-h">${MH.icon("briefcase")} Proposed pricing</h2>
+        <p class="small muted" style="margin:0 0 12px">Only site admins see this. From the team's finance plan: ${money(PROPOSED.yearly)} a year, plus a share of giving that comes through MasjidHub. ${PROPOSED.share == null ? "The share isn't decided yet, so try a rate below." : `The share is ${PROPOSED.share}%.`} Card fees from the payment provider (about 2 to 3%) come on top.</p>
+        <div class="row"><div class="field"><label for="pl-give">Giving through MasjidHub, per month</label><input id="pl-give" type="number" min="0" step="100" value="5000"></div>
+          <div class="field"><label for="pl-rate">MasjidHub's share (%)</label><input id="pl-rate" type="number" min="0" max="20" step="0.5" value="${PROPOSED.share != null ? PROPOSED.share : 3}"></div></div>
+        <div id="pl-out" class="small" aria-live="polite"></div></div>` : ""}`);
+    if (!$("pl-out")) return;
+    const calc = () => {
+      const g = Math.max(0, +$("pl-give").value || 0), r = Math.max(0, Math.min(20, +$("pl-rate").value || 0)) / 100, yr = g * 12;
+      $("pl-out").innerHTML = `<p style="margin:0 0 4px">A year of giving: <strong>${money(yr)}</strong>. The mosque keeps <strong>${money(yr * (1 - r))}</strong>; MasjidHub's share is <strong>${money(yr * r)}</strong>.</p>
+        <p style="margin:0">With the yearly fee, MasjidHub earns <strong>${money(PROPOSED.yearly + yr * r)}</strong> a year from this mosque, about ${money((PROPOSED.yearly + yr * r) / 12)} a month.</p>`;
+    };
+    $("pl-give").oninput = $("pl-rate").oninput = calc; calc();
+  }
+
+  /* ---------------- Team (owners) ---------------- */
+  /* ---------------- Site admins (top admin only) ---------------- */
+  const PERMS = [["mosques", "Manage every mosque", "Edit any mosque's times, events, announcements, info and team. Add and publish mosques."],
+                 ["applications", "Review applications", "See and reject \"Add your mosque\" applications. Approving also needs \"Manage every mosque\"."]];
+  const permList = p => PERMS.filter(([k]) => p && p[k]).map(x => x[1]).join(" · ") || "No permissions";
+  function adminInviteMessage(email, perms, sent) {
+    sendSheet(email, `Assalamu alaikum! You've been invited to be a site admin on MasjidHub (${permList(perms)}).\n\n${steps(email)}`, sent);
+  }
+  async function drawAdmins() {
+    pane(`<p class="muted">Loading…</p>`);
+    const [as, is] = await Promise.all([fs.getDocs(fs.collection(db, "admins")), fs.getDocs(fs.collection(db, "adminInvites"))]);
+    const admins = as.docs.map(d => Object.assign({ uid: d.id }, d.data())), invites = is.docs.map(d => d.data());
+    const initial = x => (x || "?").trim()[0].toUpperCase();
+    const chips = (p, who) => `<div class="perm-chips">${PERMS.map(([k, t]) => `<button type="button" class="chip" data-chip="${k}" aria-pressed="${!!(p && p[k])}" aria-label="${e(t)} for ${e(who)}">${k === "mosques" ? "Mosques" : "Applications"}</button>`).join("")}</div>`;
+    const rowMenu = (who, items) => `<details class="row-menu"><summary aria-label="More for ${e(who)}">${MH.icon("more")}</summary><div class="menu">${items}</div></details>`;
+    const boxes = (prefix, p) => PERMS.map(([k, t, d]) => `<label class="check"><input type="checkbox" data-${prefix}="${k}"${p && p[k] ? " checked" : ""}> <span><strong>${t}</strong><span class="small muted" style="display:block">${d}</span></span></label>`).join("");
+    pane(`<div class="panel"><h2 class="panel-h">${MH.icon("shield")} Site admins</h2>
+      <p class="small muted">Site admins help run MasjidHub as a whole. Each mosque's own staff go in that mosque's Team tab instead. Only you, the top admin, can see this page.</p>
+      <p class="small muted" style="margin:0 0 4px"><strong>Mosques:</strong> edit any mosque and add new ones. <strong>Applications:</strong> review requests to add a mosque. Tap one to turn it on or off.</p>
+      <h3 style="margin:18px 0 0">Site admins (${admins.length + 1})</h3>
+      <div class="person"><span class="av" aria-hidden="true">${e(initial(me.displayName || me.email))}</span>
+        <div class="who"><strong>${e(me.displayName || me.email)} (you)</strong><span class="small muted">${me.displayName ? e(me.email) : ""}<span style="white-space:nowrap">${me.displayName ? " · " : ""}top admin</span></span></div>
+        <div class="perm-chips"><span class="pill">Everything</span></div></div>
+      ${admins.map(a => `<div class="person" data-admin="${e(a.uid)}"><span class="av" aria-hidden="true">${e(initial(a.name || a.email))}</span>
+        <div class="who"><strong>${e(a.name || a.email)}</strong><span class="small muted">${a.name ? e(a.email) : ""}${shortDate(a.added) ? `<span style="white-space:nowrap">${a.name ? " · " : ""}joined ${e(shortDate(a.added))}</span>` : ""}</span></div>
+        ${chips(a.perms, a.name || a.email)}
+        ${rowMenu(a.name || a.email, `<button type="button" class="danger" data-rm-admin="${e(a.uid)}">Remove as admin</button>`)}</div>`).join("")}
+      ${pendingBox("Invited, not accepted yet", invites.length, invites.length > 1 ? `<p style="margin:4px 0 0"><button class="link-btn" type="button" id="a-all">Email them all again</button></p>` : "", invites.map(i => `<div class="person invited" data-invite="${e(i.email)}"><span class="av" aria-hidden="true">${e(initial(i.email))}</span>
+        <div class="who"><strong>${e(i.email)}</strong><span class="small muted">${shortDate(i.created) ? "invited " + e(shortDate(i.created)) : "invited"}</span></div>
+        ${chips(i.perms, i.email)}
+        ${rowMenu(i.email, `<button type="button" data-aresend="${e(i.email)}">Resend email</button><button type="button" data-amsg="${e(i.email)}">Show message</button><button type="button" class="danger" data-acancel="${e(i.email)}">Cancel invite</button>`)}</div>`).join(""))}
+      <form id="ainv" style="margin-top:18px" novalidate><h3 style="margin:0 0 10px">Invite site admins</h3>
+        <div class="field"><label for="ainv-e">Emails</label><textarea id="ainv-e" rows="3" autocomplete="off" spellcheck="false" placeholder="one@example.com, two@example.com" aria-describedby="ainv-h"></textarea>
+          <p class="small muted" id="ainv-h" style="margin:6px 0 0">One person or many: paste a list, one per line or separated by commas.</p></div>
+        <fieldset style="border:0;padding:0;margin:0 0 6px"><legend class="small" style="font-weight:600;margin-bottom:4px">What they can all do</legend>${boxes("new", { mosques: true, applications: true })}</fieldset>
+        <p class="small muted">We email them an invite with a sign-in link, even if they don't have an account yet${MH_DB.SERVER_EMAILS ? ` (<button class="link-btn" type="button" id="a-preview" style="min-height:0;font-size:inherit">email me a preview</button>)` : ""}. They then see the invite on their Account page and can accept or decline it. You can change these later.</p>
+        <p class="small" id="ainv-err" role="alert" style="color:var(--danger);min-height:1.2em"></p>
+        <button class="btn sm" type="submit">${MH.icon("plus")} Invite</button></form></div>`);
+    const permsOf = (root, attr) => Object.fromEntries(PERMS.map(([k]) => [k, root.querySelector(`[data-${attr}="${k}"]`).checked]));
+    // Permission chips: tap to turn on or off, for admins and for pending invites alike.
+    $("pane").querySelectorAll(".person [data-chip]").forEach(c => c.onclick = async () => {
+      const row = c.closest(".person"), was = c.getAttribute("aria-pressed") === "true";
+      c.setAttribute("aria-pressed", !was); c.disabled = true;
+      const perms = Object.fromEntries([...row.querySelectorAll("[data-chip]")].map(x => [x.dataset.chip, x.getAttribute("aria-pressed") === "true"]));
+      try {
+        if (row.dataset.admin) await fs.updateDoc(fs.doc(db, "admins", row.dataset.admin), { perms, updated: fs.serverTimestamp() });
+        else await fs.updateDoc(fs.doc(db, "adminInvites", row.dataset.invite), { perms });
+        MH.toast("Saved");
+      } catch (ex) { c.setAttribute("aria-pressed", was); fail(ex); }
+      finally { c.disabled = false; }
+    });
+    $("pane").querySelectorAll("[data-rm-admin]").forEach(b => b.onclick = () => {
+      const a = admins.find(x => x.uid === b.dataset.rmAdmin);
+      if (confirm(`Remove ${a.email} as a site admin? Their account stays; they just lose admin access.`)) busy(b, async () => { await fs.deleteDoc(fs.doc(db, "admins", a.uid)); drawAdmins(); });
+    });
+    $("pane").querySelectorAll("[data-acancel]").forEach(b => b.onclick = () => busy(b, async () => { await fs.deleteDoc(fs.doc(db, "adminInvites", b.dataset.acancel)); drawAdmins(); }));
+    $("pane").querySelectorAll("[data-aresend]").forEach(b => b.onclick = () => busy(b, async () => {
+      MH.toast(await resend(fs.doc(db, "adminInvites", b.dataset.aresend), b.dataset.aresend) ? "Invite email sent again" : "Couldn't send it. Use Show message instead.");
+    }));
+    // Preview: a short-lived invite to the top admin's own address makes the server send the real email, then it's removed.
+    if ($("a-preview")) $("a-preview").onclick = ev => busy(ev.currentTarget, async () => {
+      const mine = me.email.toLowerCase(), r = fs.doc(db, "adminInvites", mine);
+      await fs.setDoc(r, { email: mine, perms: { mosques: true, applications: true }, invitedBy: me.uid, created: fs.serverTimestamp() });
+      setTimeout(() => fs.deleteDoc(r).catch(() => {}), 4000);
+      MH.toast(`Preview on its way to ${mine}`);
+    });
+    if ($("a-all")) $("a-all").onclick = ev => {
+      if (!confirm(`Email all ${invites.length} people their invite again?`)) return;
+      busy(ev.currentTarget, async () => {
+        const ok = (await Promise.all(invites.map(i => resend(fs.doc(db, "adminInvites", i.email), i.email)))).filter(Boolean).length;
+        MH.toast(ok === invites.length ? `Sent to all ${ok}` : `Sent ${ok} of ${invites.length}. Use Show message for the rest.`);
+      });
+    };
+    $("pane").querySelectorAll("[data-amsg]").forEach(b => b.onclick = () => { const i = invites.find(z => z.email === b.dataset.amsg); adminInviteMessage(i.email, i.perms); });
+    $("ainv").onsubmit = ev => {
+      ev.preventDefault();
+      const { valid, bad } = parseEmails($("ainv-e").value), perms = permsOf($("ainv"), "new");
+      if (bad.length) return ($("ainv-err").textContent = `Please check: ${bad.join(", ")}`);
+      if (!valid.length) return ($("ainv-err").textContent = "Please add at least one email address.");
+      const mine = (me.email || "").toLowerCase();
+      const todo = valid.filter(x => x !== mine && !admins.some(a => a.email === x));
+      if (!todo.length) return ($("ainv-err").textContent = valid.length === 1 ? "They're already a site admin (or it's you)." : "They're all already site admins.");
+      busy(ev.submitter, async () => {
+        const b = fs.writeBatch(db);
+        todo.forEach(x => b.set(fs.doc(db, "adminInvites", x), { email: x, perms, invitedBy: me.uid, created: fs.serverTimestamp() }));
+        await b.commit();
+        await confirmInvites(todo, valid.length - todo.length, (x, sent) => adminInviteMessage(x, perms, sent));
+        drawAdmins();
+      });
+    };
+  }
+
+  async function drawTeam() {
+    pane(`<p class="muted">Loading…</p>`);
+    const [ms, is] = await Promise.all([fs.getDocs(col("members")), fs.getDocs(col("invites"))]);
+    const members = ms.docs.map(d => d.data()), invites = is.docs.map(d => d.data());
+    pane(`<div class="panel"><h2 class="panel-h">${MH.icon("users")} Team</h2>
+      <p class="small muted"><strong>Editors</strong> update announcements, events and prayer times, and see sign-ups. <strong>Owners</strong> can also change the mosque's info and its team.</p>
+      ${members.map(x => `<div class="list-row"><div><strong>${e(x.name || x.email)}</strong>${x.uid === me.uid ? " (you)" : ""}<div class="small muted">${e(x.email || "")} · ${x.role === "owner" ? "Owner" : "Editor"}</div></div>
+        ${x.uid === me.uid ? "" : `<div class="acts"><button class="btn sm ghost" type="button" data-role="${x.uid}">Make ${x.role === "owner" ? "editor" : "owner"}</button><button class="btn sm danger" type="button" data-rm="${x.uid}">Remove</button></div>`}</div>`).join("") || `<p class="muted">No team members yet.</p>`}
+      ${pendingBox("Invited, not joined yet", invites.length, "", `${invites.map(i => `<div class="list-row"><div><strong>${e(i.email)}</strong><div class="small muted">${i.role === "owner" ? "Owner" : "Editor"}</div>
+        <div class="link-acts"><button type="button" data-resend="${e(i.email)}">Resend email</button><button type="button" data-msg="${e(i.email)}">Show message</button><button type="button" class="danger" data-cancel="${e(i.email)}">Cancel invite</button></div></div></div>`).join("")}`)}
+      <form id="inv" style="margin-top:18px" novalidate><h3 style="margin:0 0 10px">Invite people</h3>
+        <div class="field"><label for="inv-e">Emails</label><textarea id="inv-e" rows="3" autocomplete="off" spellcheck="false" placeholder="one@example.com, two@example.com" aria-describedby="inv-h"></textarea>
+          <p class="small muted" id="inv-h" style="margin:6px 0 0">One person or many: paste a list, one per line or separated by commas. Everyone gets the role below.</p></div>
+        <div class="row"><div class="field"><label for="inv-r">Role</label><select id="inv-r"><option value="editor">Editor</option><option value="owner">Owner</option></select></div></div>
+        <p class="small" id="inv-err" role="alert" style="color:var(--danger);min-height:1.2em"></p>
+        <button class="btn sm" type="submit">${MH.icon("plus")} Invite</button></form></div>`);
+    $("pane").querySelectorAll("[data-role]").forEach(b => b.onclick = () => busy(b, async () => {
+      const x = members.find(z => z.uid === b.dataset.role);
+      await fs.updateDoc(ref("members", x.uid), { role: x.role === "owner" ? "editor" : "owner" }); drawTeam();
+    }));
+    $("pane").querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { if (confirm("Remove this person from the team?")) busy(b, async () => { await fs.deleteDoc(ref("members", b.dataset.rm)); drawTeam(); }); });
+    $("pane").querySelectorAll("[data-cancel]").forEach(b => b.onclick = () => busy(b, async () => { await fs.deleteDoc(ref("invites", b.dataset.cancel)); drawTeam(); }));
+    $("pane").querySelectorAll("[data-resend]").forEach(b => b.onclick = () => busy(b, async () => {
+      MH.toast(await resend(ref("invites", b.dataset.resend), b.dataset.resend) ? "Invite email sent again" : "Couldn't send it. Use Show message instead.");
+    }));
+    $("pane").querySelectorAll("[data-msg]").forEach(b => b.onclick = () => { const i = invites.find(z => z.email === b.dataset.msg); inviteMessage(current.name, i.email, i.role); });
+    $("inv").onsubmit = ev => {
+      ev.preventDefault();
+      const { valid, bad } = parseEmails($("inv-e").value), role = $("inv-r").value;
+      if (bad.length) return ($("inv-err").textContent = `Please check: ${bad.join(", ")}`);
+      if (!valid.length) return ($("inv-err").textContent = "Please add at least one email address.");
+      const todo = valid.filter(x => !members.some(m => m.email === x));
+      if (!todo.length) return ($("inv-err").textContent = valid.length === 1 ? "They're already on the team." : "They're all already on the team.");
+      busy(ev.submitter, async () => {
+        const b = fs.writeBatch(db);
+        todo.forEach(x => b.set(ref("invites", x), { email: x, role, mosque: current.id, mosqueName: current.name, invitedBy: me.uid, created: fs.serverTimestamp() }));
+        await b.commit();
+        await confirmInvites(todo, valid.length - todo.length, (x, sent) => inviteMessage(current.name, x, role, sent));
+        drawTeam();
+      });
+    };
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    start().catch(ex => screen(`<div class="notice danger">${MH.icon("alert")}<span>${e(MH_DB.friendly(ex).message)}</span></div>`));
+  });
+})();
+</script>
+</body>
+</html>
