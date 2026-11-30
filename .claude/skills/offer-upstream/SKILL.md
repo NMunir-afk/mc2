@@ -1,6 +1,6 @@
 ---
 name: offer-upstream
-description: Offer a finished fix/feat/docs branch to the team's repo (faarisaahmed/mc2) as a draft PR that follows Faaris's PR rules. Nasir is a collaborator, so the branch is pushed straight to upstream. Prepares and checks everything locally, then stops for a yes before pushing or opening the PR.
+description: Offer a finished fix/feat/docs branch to the team's repo (faarisaahmed/mc2) as a draft PR that follows Faaris's PR rules. Nasir is a contributor without push access, so the branch is pushed to his fork and the PR comes from there. Prepares and checks everything locally, then stops for a yes before pushing or opening the PR.
 argument-hint: "<branch>  (a feat/ fix/ docs/ branch built on upstream/main)"
 disable-model-invocation: true
 ---
@@ -8,7 +8,7 @@ disable-model-invocation: true
 # Offer a change to the team
 
 Follows AGENTS.md: the team's "Pull requests" and "Working together" rules, and the "Nasir's fork" section.
-**Steps 1 to 5 are local and safe. Step 6 pushes to faarisaahmed/mc2 and opens a PR: it needs Nasir's yes in this
+**Steps 1 to 5 are local and safe. Step 6 pushes the branch to the fork and opens a PR on faarisaahmed/mc2: it needs Nasir's yes in this
 conversation, every time.** GitHub activity must stay slow and batched (the account was suspended once): one team PR at
 a time, no rapid push/close/reopen.
 
@@ -76,12 +76,12 @@ PR title: the commit-style summary (plain English, what changed for the user).
 
 ## 6. Ask, then push and open a draft PR
 
-Show Nasir the commit list, the diffstat and the filled-in body. Ask: "Push `<branch>` to faarisaahmed/mc2 and open this
-as a draft PR?" Only on a clear yes for this PR:
+Show Nasir the commit list, the diffstat and the filled-in body. Ask: "Push `<branch>` to your fork and open this
+as a draft PR on faarisaahmed/mc2?" Only on a clear yes for this PR:
 
 ```bash
-git push -u upstream <branch>
-gh pr create --repo faarisaahmed/mc2 --draft --base main --head <branch> --title "<title>" --body-file <file>
+git push -u origin <branch>
+gh pr create --repo faarisaahmed/mc2 --draft --base main --head NMunir-afk:<branch> --title "<title>" --body-file <file>
 ```
 
 Then tell Nasir to drag the screenshots in from the scratchpad (give the full paths). Once every "How I checked it" box
