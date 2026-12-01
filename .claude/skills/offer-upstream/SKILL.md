@@ -26,7 +26,6 @@ Stop with a plain explanation if any of these fails:
   waiting, show it and ask whether to add another now or wait.
 - The Issue this closes: ask Nasir for its number if the branch or commits don't say. A PR without one gets "Closes #"
   left for him to fill in, and say so.
-- Optional: ask whether he checked it on the test site (https://nmunir-afk.github.io/mc2/) on a phone. Don't assume.
 
 ## 2. Put the branch on the latest team code
 

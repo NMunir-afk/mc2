@@ -212,7 +212,8 @@ merging `upstream/main` stays clean: change the shared rules in the team repo, n
 - Nasir is a **contributor** on faarisaahmed/mc2 without push access, so team PRs come from branches pushed to the
   fork (`origin`) and opened with `--head NMunir-afk:<branch>`.
   In the rules above, "the team's `main`" and `git pull origin main` both mean `upstream/main` here.
-- The fork's `main` deploys a test site: https://nmunir-afk.github.io/mc2/. It only changes through a PR into the fork.
+- The fork has no test site (GitHub Pages turned off 2026-11-30). Check changes on a local server; the fork's `main`
+  only changes through a PR into the fork.
 - Opening, updating or marking ready a PR on faarisaahmed/mc2, and pushing a PR branch, are outward-facing:
   ask Nasir first, every time. Keep GitHub activity slow and batched (one team PR at a time, no rapid push/close/reopen).
 
@@ -221,9 +222,7 @@ merging `upstream/main` stays clean: change the shared rules in the team repo, n
 1. Claim the task: the GitHub Issue on faarisaahmed/mc2 (ask before creating or assigning one).
 2. Branch from the team's code: `git fetch upstream && git switch -c fix/<name> upstream/main`.
 3. Build, then `/verify-page` the touched pages on a local server.
-4. Optional, for phone checks: push the branch to `origin` and open a PR into the fork's `main`. Merging it updates
-   the test site. The merge commit stays on the fork's `main`; the branch itself stays clean.
-5. For the team, use the `/offer-upstream` skill: it rebases on the latest `upstream/main`, checks the branch holds only
+4. For the team, use the `/offer-upstream` skill: it rebases on the latest `upstream/main`, checks the branch holds only
    this change, fills in `.github/pull_request_template.md`, and asks before pushing to the fork and opening a draft PR.
-6. After Faaris merges, bring the fork up to date: on a `docs/sync-upstream` branch, `git merge upstream/main`, then a
+5. After Faaris merges, bring the fork up to date: on a `docs/sync-upstream` branch, `git merge upstream/main`, then a
    PR into the fork's `main`. When the shared part of this file conflicts, take the team's text and keep this section.
